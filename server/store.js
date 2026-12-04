@@ -1,0 +1,561 @@
+import {
+  MAX_PLAYERS,
+  ROUNDS,
+  isValidCard,
+  isValidPlayerName,
+  namesMatch,
+  normalizeName,
+  validateClaim,
+} from '../js/game-logic.js';
+import { getClaimKey } from '../js/backend/claim-key.js';
+
+export const HOST_GRACE_MS = 45_000;
+
+function normalizePath(path) {
+  if (path === null || path === undefined) return '';
+  return String(path)
+    .split('/')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join('/');
+}
+
+function clone(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof structuredClone === 'function') return structuredClone(value);
+  return JSON.parse(JSON.stringify(value));
+}
+
+function related(a, b) {
+  if (a === b || a === '' || b === '') return true;
+  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The entire local database plus all server-side game rules. Node is
+ * single-threaded, so every method here runs to completion before another
+ * client message is processed. That makes joinRoom and claimRound atomic even
+ * when two requests arrive in the same millisecond.
+ */
+export function createStore({
+  now = () => Date.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  hostGraceMs = HOST_GRACE_MS,
+} = {}) {
+  let data = {};
+  const subscribers = new Set();
+  const hostTokens = new Map();
+  const cleanupTimers = new Map();
+
+  function readRaw(path) {
+    const parts = normalizePath(path).split('/').filter(Boolean);
+    let node = data;
+    for (const part of parts) {
+      if (!isPlainObject(node) || !(part in node)) return null;
+      node = node[part];
+    }
+    return node === undefined ? null : node;
+  }
+
+  function read(path) {
+    return clone(readRaw(path));
+  }
+
+  function applySet(path, value) {
+    const normalized = normalizePath(path);
+    const remove = value === null || value === undefined;
+
+    if (!normalized) {
+      data = remove ? {} : clone(value);
+      return [''];
+    }
+
+    const parts = normalized.split('/');
+    let node = data;
+
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const key = parts[index];
+      if (!isPlainObject(node[key])) node[key] = {};
+      node = node[key];
+    }
+
+    const last = parts[parts.length - 1];
+    if (remove) {
+      // Keep an explicit null so subscribers see the same shape Firebase returns
+      // for a deleted value (missing leaf reads as null).
+      node[last] = null;
+    } else {
+      node[last] = clone(value);
+    }
+
+    return [normalized];
+  }
+
+  function applyMerge(path, partial) {
+    const base = normalizePath(path);
+    const changed = [];
+
+    for (const [key, value] of Object.entries(partial ?? {})) {
+      const target = normalizePath(base ? `${base}/${key}` : key);
+      if (!target) continue;
+      changed.push(...applySet(target, value));
+    }
+
+    return changed;
+  }
+
+  function publish(changedPaths) {
+    if (changedPaths.length === 0) return;
+    const affected = [];
+
+    for (const subscription of subscribers) {
+      if (!subscription.active) continue;
+      if (changedPaths.some((changed) => related(changed, subscription.path))) {
+        affected.push(subscription);
+      }
+    }
+
+    for (const subscription of affected) {
+      try {
+        subscription.callback(read(subscription.path));
+      } catch {
+        // A bad subscriber must not break the store.
+      }
+    }
+  }
+
+  function reconcileRoomTracking() {
+    for (const code of [...hostTokens.keys()]) {
+      if (!readRaw(`rooms/${code}`)) hostTokens.delete(code);
+    }
+    for (const code of [...cleanupTimers.keys()]) {
+      if (!readRaw(`rooms/${code}`)) clearCleanup(code);
+    }
+  }
+
+  function clearCleanup(roomCode) {
+    const timer = cleanupTimers.get(roomCode);
+    if (timer) clearTimer(timer);
+    cleanupTimers.delete(roomCode);
+  }
+
+  function scheduleCleanup(roomCode) {
+    clearCleanup(roomCode);
+    const timer = setTimer(() => {
+      cleanupTimers.delete(roomCode);
+      const room = readRaw(`rooms/${roomCode}`);
+      if (!room) return;
+      if (hostTokens.has(roomCode)) return;
+
+      const disconnectedAt = Number(room.hostDisconnectedAt);
+      if (!Number.isFinite(disconnectedAt)) return;
+      if (now() - disconnectedAt < hostGraceMs) {
+        scheduleCleanup(roomCode);
+        return;
+      }
+
+      hostTokens.delete(roomCode);
+      publish(applySet(`rooms/${roomCode}`, null));
+    }, hostGraceMs + 75);
+
+    if (typeof timer?.unref === 'function') timer.unref();
+    cleanupTimers.set(roomCode, timer);
+  }
+
+  function write(path, value) {
+    const changed = applySet(path, value);
+    reconcileRoomTracking();
+    publish(changed);
+    return null;
+  }
+
+  function merge(path, partial) {
+    const changed = applyMerge(path, partial);
+    reconcileRoomTracking();
+    publish(changed);
+    return null;
+  }
+
+  function remove(path) {
+    return write(path, null);
+  }
+
+  function subscribe(path, callback) {
+    const subscription = {
+      path: normalizePath(path),
+      callback,
+      active: true,
+    };
+    subscribers.add(subscription);
+
+    // Match Firebase onValue: fire once with the current value immediately.
+    callback(read(subscription.path));
+
+    return () => {
+      subscription.active = false;
+      subscribers.delete(subscription);
+    };
+  }
+
+  function createRoom(roomCode, room) {
+    if (readRaw(`rooms/${roomCode}`)) return { ok: false, error: 'taken' };
+    publish(applySet(`rooms/${roomCode}`, room));
+    return { ok: true };
+  }
+
+  function joinRoom(roomCode, playerId, name, card) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.players?.[playerId]) return { ok: false, error: 'already' };
+    if (room.status !== 'lobby') return { ok: false, error: 'started' };
+
+    const players = room.players ?? {};
+    const count = Number(room.playerCount ?? Object.keys(players).length);
+    if (count >= MAX_PLAYERS) return { ok: false, error: 'full' };
+    if (Object.values(players).some((player) => namesMatch(player.name, name))) {
+      return { ok: false, error: 'duplicate' };
+    }
+    if (!isValidPlayerName(name)) return { ok: false, error: 'name' };
+    if (!isValidCard(card)) return { ok: false, error: 'card' };
+
+    const changed = applyMerge(`rooms/${roomCode}`, {
+      playerCount: count + 1,
+      [`players/${playerId}`]: {
+        name: normalizeName(name),
+        joinedAt: now(),
+        card,
+        marks: { 0: true },
+      },
+    });
+
+    publish(changed);
+    return { ok: true, playerId };
+  }
+
+  function claimRound(roomCode, playerId, round) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.claim) return { ok: false, error: 'taken' };
+    if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+    if (Number(room.round) !== Number(round)) return { ok: false, error: 'round' };
+
+    const player = room.players?.[playerId];
+    if (!player) return { ok: false, error: 'player' };
+
+    // The local server is the claim authority. Recompute the pattern from the
+    // saved card, marks and drawn list before accepting the claim.
+    const validation = validateClaim({
+      card: player.card,
+      marks: player.marks,
+      drawn: room.drawn,
+      round: room.round,
+    });
+    if (!validation.valid) {
+      return { ok: false, error: validation.reason || 'invalid' };
+    }
+
+    const claim = {
+      playerId,
+      name: normalizeName(player.name),
+      round: Number(room.round),
+      claimedAt: now(),
+    };
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        claim,
+        status: 'roundOver',
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true, claim };
+  }
+
+  function drawBall(roomCode, number, intervalSec) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+    if (room.claim) return { ok: false, error: 'claimed' };
+    if (!Number.isInteger(number) || number < 1 || number > 75) {
+      return { ok: false, error: 'number' };
+    }
+
+    const drawn = Array.isArray(room.drawn) ? room.drawn : [];
+    if (drawn.includes(number)) return { ok: false, error: 'drawn' };
+
+    const seconds = Math.min(15, Math.max(10, Math.round(Number(intervalSec) || 12)));
+    const nextDrawn = [...drawn, number];
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        drawn: nextDrawn,
+        current: { letter: numberLetter(number), number },
+        'timer/intervalSec': seconds,
+        'timer/nextDrawAt': nextDrawn.length >= 75 ? null : now() + seconds * 1000,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true };
+  }
+
+  function startGame(roomCode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.status !== 'lobby') return { ok: false, error: 'not-lobby' };
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        status: 'playing',
+        round: 1,
+        claim: null,
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true };
+  }
+
+  function startNextRound(roomCode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.status !== 'roundOver' || Number(room.round) >= ROUNDS.length) {
+      return { ok: false, error: 'not-ready' };
+    }
+    if (!room.roundWinners?.[room.round]) return { ok: false, error: 'winner' };
+
+    const intervalSec = Math.min(
+      15,
+      Math.max(10, Math.round(Number(room.timer?.intervalSec) || 12)),
+    );
+    const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
+    const hasBallsLeft = Array.from({ length: 75 }, (_, index) => index + 1).some(
+      (number) => !drawn.has(number),
+    );
+    const nextRound = Number(room.round) + 1;
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        round: nextRound,
+        status: 'playing',
+        claim: null,
+        'timer/intervalSec': intervalSec,
+        'timer/pausedRemainingMs': 0,
+        'timer/nextDrawAt': hasBallsLeft ? now() + intervalSec * 1000 : null,
+      }),
+    );
+
+    return { ok: true, round: nextRound };
+  }
+
+  function setPaused(roomCode, paused) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+
+    if (paused) {
+      if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+      const nextDrawAt = Number(room.timer?.nextDrawAt);
+      const remaining =
+        Number.isFinite(nextDrawAt) && nextDrawAt > 0 ? Math.max(1, nextDrawAt - now()) : 0;
+
+      publish(
+        applyMerge(`rooms/${roomCode}`, {
+          status: 'paused',
+          'timer/nextDrawAt': null,
+          'timer/pausedRemainingMs': remaining,
+        }),
+      );
+      return { ok: true, status: 'paused' };
+    }
+
+    if (room.status !== 'paused') return { ok: false, error: 'not-paused' };
+    const remaining = Number(room.timer?.pausedRemainingMs);
+    const resumeAt = Number.isFinite(remaining) && remaining > 0 ? now() + remaining : null;
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        status: 'playing',
+        'timer/nextDrawAt': resumeAt,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+    return { ok: true, status: 'playing' };
+  }
+
+  function setIntervalSetting(roomCode, intervalSec) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+
+    const seconds = Math.min(15, Math.max(10, Math.round(Number(intervalSec) || 12)));
+    const timer = { ...(room.timer ?? {}), intervalSec: seconds };
+    const updates = {
+      'timer/intervalSec': seconds,
+    };
+
+    if (room.status === 'playing' && Number.isFinite(Number(timer.nextDrawAt))) {
+      updates['timer/nextDrawAt'] = now() + seconds * 1000;
+    }
+    if (room.status === 'paused' && Number.isFinite(Number(timer.pausedRemainingMs))) {
+      updates['timer/pausedRemainingMs'] = Math.min(
+        Number(timer.pausedRemainingMs),
+        seconds * 1000,
+      );
+    }
+
+    publish(applyMerge(`rooms/${roomCode}`, updates));
+    return { ok: true };
+  }
+
+  function finalizeClaim(roomCode, claimKey) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+
+    const claim = room.claim;
+    if (!claim || getClaimKey(claim) !== claimKey) return { ok: false, error: 'claim' };
+
+    const round = Number(room.round);
+    if (room.roundWinners?.[round]) return { ok: false, error: 'already' };
+
+    const player = room.players?.[claim.playerId];
+    if (!player) return { ok: false, error: 'player' };
+
+    const validation = validateClaim({
+      card: player.card,
+      marks: player.marks,
+      drawn: room.drawn,
+      round,
+    });
+    if (!validation.valid) {
+      return { ok: false, error: validation.reason || 'invalid' };
+    }
+
+    const winner = {
+      playerId: claim.playerId,
+      name: normalizeName(player.name) || normalizeName(claim.name) || 'Player',
+      round,
+      claimedAt: claim.claimedAt,
+    };
+    const finished = round === ROUNDS.length;
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        [`roundWinners/${round}`]: winner,
+        status: finished ? 'finished' : 'roundOver',
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true, winner };
+  }
+
+  function rejectClaim(roomCode, claimKey, intervalSec) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (!room.claim || getClaimKey(room.claim) !== claimKey) {
+      return { ok: false, error: 'claim' };
+    }
+
+    const seconds = Math.min(15, Math.max(10, Math.round(Number(intervalSec) || 12)));
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        claim: null,
+        status: 'playing',
+        'timer/nextDrawAt': now() + seconds * 1000,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true };
+  }
+
+  function clearClaim(roomCode, claimKey) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (!room.claim || getClaimKey(room.claim) !== claimKey) {
+      return { ok: false, error: 'claim' };
+    }
+
+    publish(applyMerge(`rooms/${roomCode}`, { claim: null }));
+    return { ok: true };
+  }
+
+  function registerHost(roomCode, token) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return;
+
+    hostTokens.set(roomCode, token);
+    clearCleanup(roomCode);
+
+    if (room.hostDisconnectedAt !== null && room.hostDisconnectedAt !== undefined) {
+      publish(applyMerge(`rooms/${roomCode}`, { hostDisconnectedAt: null }));
+    }
+  }
+
+  function unregisterHost(roomCode, token) {
+    if (hostTokens.get(roomCode) !== token) return;
+    hostTokens.delete(roomCode);
+
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return;
+
+    publish(applyMerge(`rooms/${roomCode}`, { hostDisconnectedAt: now() }));
+    scheduleCleanup(roomCode);
+  }
+
+  function closeRoom(roomCode) {
+    hostTokens.delete(roomCode);
+    clearCleanup(roomCode);
+    publish(applySet(`rooms/${roomCode}`, null));
+    return { ok: true };
+  }
+
+  function cleanupAbandonedRoom(roomCode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+
+    const disconnectedAt = Number(room.hostDisconnectedAt);
+    if (!room.hostDisconnectedAt || !Number.isFinite(disconnectedAt)) {
+      return { ok: false, error: 'connected' };
+    }
+    if (now() - disconnectedAt < hostGraceMs) return { ok: false, error: 'grace' };
+
+    return closeRoom(roomCode);
+  }
+
+  return {
+    read,
+    write,
+    merge,
+    remove,
+    subscribe,
+    createRoom,
+    joinRoom,
+    claimRound,
+    drawBall,
+    startGame,
+    startNextRound,
+    setPaused,
+    setInterval: setIntervalSetting,
+    finalizeClaim,
+    rejectClaim,
+    clearClaim,
+    registerHost,
+    unregisterHost,
+    closeRoom,
+    cleanupAbandonedRoom,
+    hostGraceMs,
+  };
+}
+
+function numberLetter(number) {
+  return 'BINGO'[Math.floor((number - 1) / 15)] ?? '';
+}

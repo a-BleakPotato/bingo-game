@@ -1,0 +1,28 @@
+{
+  "name": "bingo-night",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A local-first, realtime multiplayer bingo night.",
+  "scripts": {
+    "dev": "concurrently -n server,web,lan -c green,cyan,magenta \"npm:server\" \"npm:web\" \"node scripts/print-lan-url.js\"",
+    "server": "node server/index.js",
+    "web": "vite --host",
+    "dev:firebase": "cross-env VITE_BACKEND=firebase concurrently -n web,emulator,lan -c cyan,magenta,green \"npm:web\" \"npm:emulator\" \"node scripts/print-lan-url.js\"",
+    "emulator": "firebase emulators:start --only database --project demo-bingo",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cross-env": "^7.0.3",
+    "firebase": "^12.19.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "firebase-tools": "^13.35.1",
+    "vite": "^5.4.21"
+  }
+}

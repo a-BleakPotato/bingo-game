@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#fff7e8" />
+    <meta
+      name="description"
+      content="Bingo Night is a realtime party bingo game for you and up to 19 friends on the same Wi-Fi."
+    />
+    <title>Bingo Night — One screen. Everybody plays.</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/landing.css" />
+  </head>
+  <body class="landing-page">
+    <div class="landing-shell">
+      <header class="landing-nav">
+        <a class="brand" href="/" aria-label="Bingo Night home">
+          <span class="brand-mark" aria-hidden="true">B</span>
+          <span class="brand-name">Bingo Night <span>Party mode</span></span>
+        </a>
+        <span class="landing-nav-note">Up to 20 players · Same Wi-Fi</span>
+      </header>
+
+      <main class="landing-hero">
+        <section class="hero-copy" aria-labelledby="hero-title">
+          <p class="eyebrow"><span class="eyebrow-dot"></span> Three rounds. One champion.</p>
+          <h1 class="hero-title" id="hero-title">
+            <span class="line">Good times.</span>
+            <span class="line accent">Better bingo.</span>
+          </h1>
+          <p class="hero-subtitle">
+            Put the big screen on the wall, pull out your phones, and race through
+            LINE, DOUBLE, and BLACKOUT. No apps, no accounts, no missing the party.
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="/host.html">
+              <span aria-hidden="true">✦</span> Create a room
+            </a>
+
+            <form class="join-form" id="joinForm" novalidate>
+              <label class="field-label" for="roomCode">Join with a room code</label>
+              <div class="join-row">
+                <input
+                  class="text-input"
+                  id="roomCode"
+                  name="roomCode"
+                  type="text"
+                  maxlength="5"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                  inputmode="text"
+                  placeholder="ABC12"
+                  aria-describedby="joinError"
+                />
+                <button class="btn btn-yellow" type="submit">Join party</button>
+              </div>
+              <p class="form-error" id="joinError" role="alert" hidden></p>
+            </form>
+          </div>
+
+          <div class="landing-footnote" aria-label="Game features">
+            <span>Realtime cards</span>
+            <span>Auto-draw</span>
+            <span>Free to play</span>
+          </div>
+        </section>
+
+        <aside class="landing-art" aria-label="A preview of a bingo card">
+          <div class="art-orbit" aria-hidden="true"></div>
+          <div class="mini-card" aria-hidden="true">
+            <div class="mini-card-head">
+              <strong>Friday Night</strong>
+              <span>Room G7K2P</span>
+            </div>
+            <div class="mini-card-grid">
+              <span class="mini-card-cell">4</span>
+              <span class="mini-card-cell">17</span>
+              <span class="mini-card-cell">31</span>
+              <span class="mini-card-cell is-marked">47</span>
+              <span class="mini-card-cell">61</span>
+              <span class="mini-card-cell is-marked">12</span>
+              <span class="mini-card-cell">20</span>
+              <span class="mini-card-cell">34</span>
+              <span class="mini-card-cell">51</span>
+              <span class="mini-card-cell">74</span>
+              <span class="mini-card-cell">8</span>
+              <span class="mini-card-cell is-marked">25</span>
+              <span class="mini-card-cell is-free">FREE</span>
+              <span class="mini-card-cell is-marked">58</span>
+              <span class="mini-card-cell">66</span>
+              <span class="mini-card-cell">2</span>
+              <span class="mini-card-cell is-marked">19</span>
+              <span class="mini-card-cell">44</span>
+              <span class="mini-card-cell">48</span>
+              <span class="mini-card-cell is-marked">69</span>
+              <span class="mini-card-cell is-marked">15</span>
+              <span class="mini-card-cell">23</span>
+              <span class="mini-card-cell">39</span>
+              <span class="mini-card-cell">55</span>
+              <span class="mini-card-cell is-marked">64</span>
+            </div>
+          </div>
+          <div class="art-ball art-ball-one" aria-hidden="true">
+            <span>B</span><strong>7</strong>
+          </div>
+          <div class="art-ball art-ball-two" aria-hidden="true">
+            <span>N</span><strong>42</strong>
+          </div>
+          <div class="sticker" aria-hidden="true">Bingo = happy dance</div>
+        </aside>
+      </main>
+
+      <footer class="landing-footer">
+        <span><strong>Bingo Night</strong> · Made for living rooms and questionable lucky charms.</span>
+        <span>Local play · No sign-in required</span>
+      </footer>
+    </div>
+
+    <script type="module">
+      const form = document.querySelector('#joinForm');
+      const input = document.querySelector('#roomCode');
+      const error = document.querySelector('#joinError');
+
+      input.addEventListener('input', () => {
+        const normalized = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+        if (input.value !== normalized) input.value = normalized;
+        error.hidden = true;
+      });
+
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const code = input.value.trim().toUpperCase();
+        if (!/^[A-Z0-9]{5}$/.test(code)) {
+          error.textContent = 'Enter the 5-character room code from the host screen.';
+          error.hidden = false;
+          input.focus();
+          return;
+        }
+        window.location.href = `/player.html?room=${encodeURIComponent(code)}`;
+      });
+    </script>
+  </body>
+</html>

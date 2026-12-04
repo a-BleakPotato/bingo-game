@@ -1,0 +1,16 @@
+{
+  "rules": {
+    // ─────────────────────────────────────────────────────────────
+    // LOCAL DEVELOPMENT ONLY.
+    // This permissive ruleset is safe only while the database runs in
+    // the Firebase emulator on your own machine / LAN.
+    //
+    // PHASE 2 REPLACEMENT:
+    // Before deploying to a real Firebase project, replace this file
+    // with authenticated rules (Firebase Auth + per-room membership)
+    // and move claim validation to a trusted server / Cloud Function.
+    // ─────────────────────────────────────────────────────────────
+    ".read": true,
+    ".write": true
+  }
+}

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#151834" />
+    <meta
+      name="description"
+      content="Host a realtime game of Bingo Night for up to 20 players."
+    />
+    <title>Host screen — Bingo Night</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/host.css" />
+  </head>
+  <body class="host-page">
+    <div id="connectionPill" class="connection-pill" role="status" aria-live="polite" hidden>
+      Reconnecting…
+    </div>
+    <div id="lanWarning" class="lan-warning" role="alert" hidden>
+      <span class="lan-warning-icon" aria-hidden="true">!</span>
+      <span>
+        <strong>Players can’t reach this address.</strong>
+        Open this page using the LAN address shown in your terminal so players can join.
+      </span>
+    </div>
+
+    <div class="host-shell">
+      <header class="host-header">
+        <a class="brand host-brand" href="/" aria-label="Bingo Night home">
+          <span class="brand-mark" aria-hidden="true">B</span>
+          <span class="brand-name">Bingo Night <span>Host screen</span></span>
+        </a>
+
+        <div class="host-room-chip">
+          <span>Room</span>
+          <strong id="roomCodeDisplay">·····</strong>
+        </div>
+
+        <div class="host-header-actions">
+          <span class="host-player-chip">
+            <span class="status-dot" aria-hidden="true"></span>
+            <strong id="playerCountDisplay">0</strong>
+            <span>/ 20 players</span>
+          </span>
+          <button class="btn btn-small btn-ghost host-close-btn" id="closeRoomBtn" type="button">
+            Close room
+          </button>
+        </div>
+      </header>
+
+      <main class="host-grid">
+        <section class="game-panel" aria-label="Game board">
+          <div class="round-banner">
+            <div class="round-copy">
+              <span class="round-kicker" id="roundKicker">Waiting room</span>
+              <h1 class="round-name" id="roundName">Set the scene</h1>
+              <p class="round-description" id="roundDescription">
+                Share the room code and start when your players are ready.
+              </p>
+            </div>
+            <div class="countdown-card" id="countdownCard">
+              <span class="countdown-label" id="countdownCaption">Next draw</span>
+              <strong class="countdown-value" id="countdownValue">—</strong>
+            </div>
+          </div>
+
+          <div class="draw-row">
+            <article class="current-ball-card">
+              <div class="current-ball-head">
+                <span>Current ball</span>
+                <span class="live-pill" id="gameStatePill">Lobby</span>
+              </div>
+              <div class="host-ball" id="currentBall" aria-live="polite">
+                <span class="host-ball-letter" id="currentLetter">–</span>
+                <span class="host-ball-number" id="currentNumber">--</span>
+              </div>
+              <p class="current-ball-note" id="currentBallNote">The first ball is waiting for its cue.</p>
+            </article>
+
+            <article class="history-card">
+              <div class="section-heading">
+                <div>
+                  <span class="section-kicker">On the board</span>
+                  <h2>Recent calls</h2>
+                </div>
+                <span class="history-count" id="historyCount">0 called</span>
+              </div>
+              <div class="history-list" id="historyList" aria-label="Last ten called balls">
+                <p class="empty-note" id="historyEmpty">No numbers called yet.</p>
+              </div>
+            </article>
+          </div>
+
+          <article class="board-card">
+            <div class="section-heading board-heading">
+              <div>
+                <span class="section-kicker">The full board</span>
+                <h2>75-ball board</h2>
+              </div>
+              <span class="board-legend"><i aria-hidden="true"></i> Called</span>
+            </div>
+            <div class="number-board" id="numberBoard" aria-label="Bingo number board">
+              <div class="board-column" data-letter="B">
+                <span class="board-column-label">B</span>
+                <div class="board-numbers" data-column="0"></div>
+              </div>
+              <div class="board-column" data-letter="I">
+                <span class="board-column-label">I</span>
+                <div class="board-numbers" data-column="1"></div>
+              </div>
+              <div class="board-column" data-letter="N">
+                <span class="board-column-label">N</span>
+                <div class="board-numbers" data-column="2"></div>
+              </div>
+              <div class="board-column" data-letter="G">
+                <span class="board-column-label">G</span>
+                <div class="board-numbers" data-column="3"></div>
+              </div>
+              <div class="board-column" data-letter="O">
+                <span class="board-column-label">O</span>
+                <div class="board-numbers" data-column="4"></div>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <aside class="host-rail" aria-label="Room controls">
+          <section class="rail-card join-card">
+            <div class="section-heading">
+              <div>
+                <span class="section-kicker">Invite the room</span>
+                <h2>Join this game</h2>
+              </div>
+              <span class="code-hint">5 characters</span>
+            </div>
+
+            <div class="join-code" id="joinCode" aria-label="Room code">·····</div>
+
+            <div class="qr-wrap">
+              <img
+                id="roomQr"
+                class="qr-image"
+                alt="QR code to join this room"
+                width="192"
+                height="192"
+              />
+              <div class="qr-loading" id="qrLoading" aria-hidden="true">
+                <span>Making<br />the magic<br />square…</span>
+              </div>
+            </div>
+
+            <p class="join-instruction">Scan with a phone camera or open:</p>
+            <div class="join-url-row">
+              <code id="joinUrlDisplay">Waiting for room…</code>
+              <button class="copy-btn" id="copyJoinBtn" type="button">Copy</button>
+            </div>
+          </section>
+
+          <section class="rail-card players-card">
+            <div class="section-heading">
+              <div>
+                <span class="section-kicker">The lineup</span>
+                <h2>Players</h2>
+              </div>
+              <span class="player-total" id="playerTotal">0 / 20</span>
+            </div>
+            <div class="player-list" id="playerList">
+              <p class="empty-note" id="playersEmpty">Invite the group. Their names will pop up here.</p>
+            </div>
+          </section>
+
+          <section class="rail-card controls-card">
+            <div class="section-heading">
+              <div>
+                <span class="section-kicker">Ringmaster</span>
+                <h2>Controls</h2>
+              </div>
+            </div>
+
+            <div class="interval-control">
+              <div class="interval-label">
+                <label for="intervalRange">Auto-draw interval</label>
+                <strong id="intervalValue">12s</strong>
+              </div>
+              <input
+                type="range"
+                id="intervalRange"
+                min="10"
+                max="15"
+                step="1"
+                value="12"
+                aria-describedby="intervalHint"
+              />
+              <div class="range-ticks" aria-hidden="true"><span>10s</span><span>15s</span></div>
+              <p class="control-hint" id="intervalHint">The next ball drops when the timer ends.</p>
+            </div>
+
+            <div class="controls-actions">
+              <button class="btn btn-primary control-wide" id="startGameBtn" type="button">
+                Start game
+              </button>
+              <button class="btn btn-primary control-wide" id="nextRoundBtn" type="button" hidden>
+                Start DOUBLE
+              </button>
+              <div class="control-split">
+                <button class="btn btn-yellow" id="drawBtn" type="button" disabled>Draw ball</button>
+                <button class="btn btn-dark host-pause-btn" id="pauseBtn" type="button" disabled>Pause</button>
+              </div>
+            </div>
+            <p class="control-hint control-status" id="controlHint" aria-live="polite">
+              Players can join while the room is in the lobby.
+            </p>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <div class="host-overlay" id="winnerOverlay" hidden>
+      <div class="overlay-glow" aria-hidden="true"></div>
+      <div class="overlay-confetti" aria-hidden="true">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </div>
+      <section class="overlay-card" role="dialog" aria-modal="true" aria-labelledby="overlayTitle">
+        <span class="overlay-eyebrow" id="overlayEyebrow">Bingo!</span>
+        <h2 class="overlay-title" id="overlayTitle">Maria got LINE!</h2>
+        <p class="overlay-message" id="overlayMessage">One line. One very happy winner.</p>
+        <div class="summary-list" id="summaryList" hidden></div>
+        <div class="overlay-actions">
+          <button class="btn btn-yellow overlay-next-btn" id="overlayNextBtn" type="button" hidden>
+            Start DOUBLE
+          </button>
+          <button class="btn btn-primary overlay-next-btn" id="overlayCloseBtn" type="button" hidden>
+            Close room
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div class="host-fatal" id="hostFatal" hidden>
+      <div class="host-fatal-card">
+        <span class="fatal-mark" aria-hidden="true">✳</span>
+        <h1>This room isn’t here anymore.</h1>
+        <p>It may have been closed or cleaned up after the host left.</p>
+        <a class="btn btn-primary" href="/">Back to the lobby</a>
+      </div>
+    </div>
+
+    <div class="toast" id="hostToast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/js/host.js"></script>
+  </body>
+</html>
