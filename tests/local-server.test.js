@@ -7,11 +7,11 @@ import { WebSocket } from 'ws';
 import {
   FREE_INDEX,
   LINES,
-  MAX_PLAYERS,
   PATTERN_PRESETS,
   generateCard,
   normalizePattern,
 } from '../js/game-logic.js';
+import { HOST_GRACE_MS, MAX_PLAYERS, MAX_ROOMS } from '../js/limits.js';
 import { getClaimKey } from '../js/backend/claim-key.js';
 import { createGameServer } from '../server/index.js';
 import { createStore } from '../server/store.js';
@@ -585,4 +585,257 @@ test('a restart-shaped update resets a game but keeps players, mode, and pattern
 
   const duplicate = store.joinRoom('AGAIN', 'bea2', 'ana', generateCard(seededRng(74)));
   assert.deepEqual(duplicate, { ok: false, error: 'duplicate' });
+});
+
+function createFakeTimers(start = 1_000) {
+  let clock = start;
+  let counter = 0;
+  const timers = new Map();
+
+  return {
+    now: () => clock,
+    setTimer(callback, delay) {
+      const id = ++counter;
+      timers.set(id, { callback, at: clock + Math.max(0, Number(delay) || 0) });
+      return id;
+    },
+    clearTimer(id) {
+      timers.delete(id);
+    },
+    advance(ms) {
+      clock += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= clock) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    },
+    pending: () => timers.size,
+  };
+}
+
+async function openSocket(port) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+  await once(socket, 'open');
+  return socket;
+}
+
+function askSocket(socket, id, message) {
+  return new Promise((resolve) => {
+    const onMessage = (raw) => {
+      const reply = JSON.parse(raw.toString());
+      if (reply.type !== 'result' || reply.id !== id) return;
+      socket.off('message', onMessage);
+      resolve(reply.value);
+    };
+    socket.on('message', onMessage);
+    socket.send(JSON.stringify({ id, ...message }));
+  });
+}
+
+test(`only ${MAX_ROOMS} rooms may exist at once, and closing one frees a slot`, () => {
+  const store = createStore();
+
+  for (let index = 1; index <= MAX_ROOMS; index += 1) {
+    const result = store.createRoom(`ROOM${index}`, `host-${index}`, lobbyRoom());
+    assert.equal(result.ok, true, `room ${index} should be created`);
+  }
+
+  const overflow = store.createRoom('ROOM6', 'host-6', lobbyRoom());
+  assert.deepEqual(overflow, { ok: false, error: 'rooms_full' });
+  assert.equal(store.read('rooms/ROOM6'), null);
+  assert.equal(store.read('activeRooms/ROOM6'), null);
+
+  assert.deepEqual(store.createRoom('ROOM1', 'someone-else', lobbyRoom()), {
+    ok: false,
+    error: 'code_taken',
+  });
+
+  // Players subscribe to the room path, so a deletion must publish null.
+  let closedEvent = 'not-called';
+  store.subscribe('rooms/ROOM3', (room) => {
+    closedEvent = room;
+  });
+  assert.deepEqual(store.closeRoom('ROOM3', 'not-the-host'), {
+    ok: false,
+    error: 'host',
+  });
+  assert.notEqual(store.read('rooms/ROOM3'), null);
+
+  const closed = store.closeRoom('ROOM3', 'host-3');
+  assert.equal(closed.ok, true);
+  assert.equal(store.read('rooms/ROOM3'), null);
+  assert.equal(store.read('activeRooms/ROOM3'), null);
+  assert.equal(closedEvent, null);
+
+  const reused = store.createRoom('ROOM6', 'host-6', lobbyRoom());
+  assert.equal(reused.ok, true);
+  assert.equal(store.read('rooms/ROOM6/hostId'), 'host-6');
+});
+
+test('simultaneous room creation never exceeds the shared cap', async () => {
+  const store = createStore();
+  const server = createGameServer({ host: '127.0.0.1', port: 0, store });
+  await once(server.wss, 'listening');
+  const { port } = server.wss.address();
+
+  const sockets = await Promise.all(
+    Array.from({ length: MAX_ROOMS + 4 }, () => openSocket(port)),
+  );
+
+  try {
+    const results = await Promise.all(
+      sockets.map((socket, index) =>
+        askSocket(socket, index + 1, {
+          type: 'createRoom',
+          roomCode: `RACE${index + 1}`,
+          hostId: `host-${index + 1}`,
+          room: lobbyRoom(),
+        }),
+      ),
+    );
+
+    assert.equal(results.filter((result) => result.ok).length, MAX_ROOMS);
+    assert.equal(
+      results.filter((result) => result.error === 'rooms_full').length,
+      sockets.length - MAX_ROOMS,
+    );
+
+    const active = Object.values(store.read('activeRooms') ?? {}).filter(Boolean);
+    assert.equal(active.length, MAX_ROOMS);
+  } finally {
+    for (const socket of sockets) socket.close();
+    await server.close();
+  }
+});
+
+test('a room abandoned past the grace period is swept before the cap check', () => {
+  const timers = createFakeTimers();
+  const store = createStore({
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    hostGraceMs: 5_000,
+  });
+
+  for (let index = 1; index <= MAX_ROOMS; index += 1) {
+    assert.equal(store.createRoom(`SWEEP${index}`, `host-${index}`, lobbyRoom()).ok, true);
+  }
+
+  store.registerHost('SWEEP2', 'socket-2');
+  store.unregisterHost('SWEEP2', 'socket-2');
+  assert.equal(store.read('rooms/SWEEP2/hostDisconnectedAt'), 1_000);
+
+  // Move past the grace period without running the scheduled cleanup timer.
+  timers.advance(HOST_GRACE_MS + 1_000);
+
+  const created = store.createRoom('SWEEP6', 'host-6', lobbyRoom());
+  assert.equal(created.ok, true);
+  assert.equal(store.read('rooms/SWEEP2'), null);
+  assert.equal(store.read('activeRooms/SWEEP2'), null);
+  assert.equal(store.read('rooms/SWEEP6/hostId'), 'host-6');
+});
+
+test('a socket drop deletes the room after the grace period, but a reconnect keeps it', async () => {
+  const timers = createFakeTimers();
+  const store = createStore({
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    hostGraceMs: 5_000,
+  });
+  store.createRoom('DROP1', 'host-1', lobbyRoom());
+
+  const server = createGameServer({ host: '127.0.0.1', port: 0, store });
+  await once(server.wss, 'listening');
+  const { port } = server.wss.address();
+
+  let latest = undefined;
+  store.subscribe('rooms/DROP1', (room) => {
+    latest = room;
+  });
+
+  let first;
+  let second;
+  try {
+    first = await openSocket(port);
+    await askSocket(first, 1, { type: 'registerHostPresence', roomCode: 'DROP1' });
+
+    // Wait for the server-side close handler, not just the browser close event.
+    const serverFirst = [...server.wss.clients][0];
+    const firstClosed = once(serverFirst, 'close');
+    first.close();
+    await firstClosed;
+    assert.equal(store.read('rooms/DROP1/hostDisconnectedAt'), timers.now());
+
+    // Reconnect inside the grace window: the room and its slot survive.
+    second = await openSocket(port);
+    await askSocket(second, 2, { type: 'registerHostPresence', roomCode: 'DROP1' });
+    assert.equal(store.read('rooms/DROP1/hostDisconnectedAt'), null);
+    timers.advance(4_000);
+    assert.notEqual(store.read('rooms/DROP1'), null);
+
+    const serverSecond = [...server.wss.clients][0];
+    const secondClosed = once(serverSecond, 'close');
+    second.close();
+    await secondClosed;
+    timers.advance(5_100);
+
+    assert.equal(store.read('rooms/DROP1'), null);
+    assert.equal(store.read('activeRooms/DROP1'), null);
+    assert.equal(latest, null);
+  } finally {
+    first?.terminate();
+    second?.terminate();
+    await server.close();
+  }
+});
+
+test('simultaneous joins stop at exactly the shared player cap', async () => {
+  const store = createStore();
+  store.createRoom('JOIN1', 'host-1', lobbyRoom());
+
+  for (let index = 0; index < MAX_PLAYERS - 1; index += 1) {
+    const joined = store.joinRoom(
+      'JOIN1',
+      `seed-${index}`,
+      `Seed${index}`,
+      generateCard(seededRng(20_000 + index)),
+    );
+    assert.equal(joined.ok, true);
+  }
+  assert.equal(store.read('rooms/JOIN1/playerCount'), MAX_PLAYERS - 1);
+
+  const server = createGameServer({ host: '127.0.0.1', port: 0, store });
+  await once(server.wss, 'listening');
+  const { port } = server.wss.address();
+  const alice = await openSocket(port);
+  const bob = await openSocket(port);
+
+  try {
+    const [first, second] = await Promise.all([
+      askSocket(alice, 1, {
+        type: 'joinRoom',
+        roomCode: 'JOIN1',
+        playerId: 'final-a',
+        name: 'FinalA',
+        card: generateCard(seededRng(30_001)),
+      }),
+      askSocket(bob, 2, {
+        type: 'joinRoom',
+        roomCode: 'JOIN1',
+        playerId: 'final-b',
+        name: 'FinalB',
+        card: generateCard(seededRng(30_002)),
+      }),
+    ]);
+
+    assert.equal([first, second].filter((result) => result.ok).length, 1);
+    assert.equal(store.read('rooms/JOIN1/playerCount'), MAX_PLAYERS);
+  } finally {
+    alice.close();
+    bob.close();
+    await server.close();
+  }
 });

@@ -7,7 +7,6 @@ import {
   GAME_MODES,
   LINES,
   MODE_META,
-  MAX_PLAYERS,
   PATTERN_PRESETS,
   ROUNDS,
   checkWin,
@@ -38,6 +37,7 @@ import {
   shuffle,
   validateClaim,
 } from '../js/game-logic.js';
+import { HOST_GRACE_MS, MAX_PLAYERS, MAX_ROOMS, isRoomStale } from '../js/limits.js';
 
 /** Deterministic RNG so card tests are reproducible. */
 function seededRng(seed = 1) {
@@ -58,8 +58,27 @@ function marksForLine(card, lineIndex, count = 5) {
   return marksFor(LINES[lineIndex].slice(0, count).map((index) => card[index]).filter(Boolean));
 }
 
+test('shared stale-room detection uses the grace period and heartbeat', () => {
+  assert.equal(isRoomStale(null, 100_000), false);
+  assert.equal(isRoomStale({ hostLastSeenAt: 100_000 }, 100_000), false);
+  assert.equal(
+    isRoomStale({ hostDisconnectedAt: 100_000 }, 100_000 + HOST_GRACE_MS - 1),
+    false,
+  );
+  assert.equal(
+    isRoomStale({ hostDisconnectedAt: 100_000 }, 100_000 + HOST_GRACE_MS),
+    true,
+  );
+  assert.equal(
+    isRoomStale({ hostLastSeenAt: 100_000 }, 100_000 + HOST_GRACE_MS * 2 + 1),
+    true,
+  );
+  assert.equal(isRoomStale({ hostDisconnectedAt: 100_000 }, 100_000, 0), true);
+});
+
 test('constants describe a standard 75-ball game', () => {
   assert.equal(MAX_PLAYERS, 50);
+  assert.equal(MAX_ROOMS, 5);
   assert.equal(LINES.length, 12);
   assert.equal(ROUNDS.length, 3);
   assert.deepEqual(

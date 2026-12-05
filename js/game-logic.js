@@ -3,7 +3,6 @@
  * Everything here can be tested with `npm test`.
  */
 
-export const MAX_PLAYERS = 50;
 export const CARD_SIZE = 5;
 export const FREE_INDEX = 12;
 

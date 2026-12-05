@@ -2,6 +2,8 @@
 
 A local-first, realtime multiplayer bingo game for one host screen and up to **50 players** on the same Wi-Fi. Players use their phones, the host uses a laptop connected to a TV or projector, and every card, mark, call, and claim syncs through a small WebSocket server running on the host machine.
 
+The server allows at most **5 active rooms** at a time. A sixth room is rejected with **“All 5 rooms are in use. Try again when a host closes their room.”** Closing a room frees its slot immediately. See [Room lifecycle](#room-lifecycle).
+
 The default flow needs **only Node.js** — no Firebase account, emulator, Java install, login, or internet connection. Firebase is still supported as an optional second backend for later.
 
 ---
@@ -153,12 +155,16 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 ### Room lifecycle
 
 - Players can join only while the room is in the **lobby**.
-- Rooms live in the local server's memory at `rooms/{CODE}` and disappear when the server restarts.
-- The local server watches the host WebSocket connection. If the host drops, it writes `hostDisconnectedAt` and gives the host **45 seconds** to reconnect.
-- If the host returns inside that window (for example after a refresh), the marker is cleared and the room continues.
-- If the host does not return, the server deletes the room and every player sees **“Host left, room closed.”**
-- If the host presses **Close room**, the room is removed immediately and players see **“Room closed.”**
-- Reloading the host page with `?room=CODE` restores the same room if this browser is still the host. Reloading a player page restores the same player, card, marks, and game screen from `localStorage`.
+- At most **5 rooms** may exist at once. The shared limits live in `js/limits.js` (`MAX_ROOMS = 5`, `MAX_PLAYERS = 50`, `HOST_GRACE_MS = 45_000`).
+- Rooms live in the local server's memory at `rooms/{CODE}` with an `activeRooms/{CODE}` index entry. Both are written together.
+- **Close Room** deletes `rooms/{CODE}` and `activeRooms/{CODE}` immediately, in any game status. The slot is free as soon as the delete lands, and players see **“Room closed.”**
+- Leaving the host page (`pagehide` / `beforeunload`) closes the room without waiting for a WebSocket round-trip: the local backend uses `navigator.sendBeacon()` (or a keepalive `fetch`), and Firebase removes the room directly and relies on `onDisconnect()` only if the unload request cannot finish.
+- If the host connection drops unexpectedly, the server records `hostDisconnectedAt` and gives the host **45 seconds** (`HOST_GRACE_MS`) to reconnect.
+- Reconnecting inside that window clears the marker and keeps the room and its slot.
+- If the host does not return, the room and its index entry are deleted and every player sees **“Host left, room closed.”**
+- Before every room creation the server also sweeps stale rooms: `hostDisconnectedAt` older than `HOST_GRACE_MS`, or no `hostLastSeenAt` heartbeat for `2 × HOST_GRACE_MS`. Players never keep an abandoned room alive.
+- Reloading the host page counts as leaving: `pagehide` closes the old room, so a reload starts a fresh room with a new code. Reloading a player page while the room is still open restores the same player, card, marks, and game screen from `localStorage`; if the host closed, the player is returned to the landing page.
+- When a room is deleted, players clear stored room data, remove `?room=` from the URL, and return to the landing page with **“Host left, room closed.”** or **“Room closed.”** shown there.
 - If the WebSocket drops, clients show a small **“Reconnecting…”** indicator, retry every 1–2 seconds, and re-subscribe to every active path automatically.
 
 ---
@@ -182,14 +188,15 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 │   │   ├── firebase.js        Firebase RTDB implementation
 │   │   ├── firebase-config.js Firebase config + USE_EMULATOR (loaded only in Firebase mode)
 │   │   └── claim-key.js       Stable key for a single claim
+│   ├── limits.js              Shared MAX_ROOMS / MAX_PLAYERS / HOST_GRACE_MS + stale check
 │   ├── game-logic.js          Pure rules, modes, patterns, checkWin, claim validation
 │   ├── announcer.js           Host speech-synthesis wrapper and saved voice settings
 │   ├── shortcuts.js           Pure host keyboard-shortcut decision helper
 │   ├── host.js                Host UI, mode editor, draw modes, announcer, shortcuts, restart
 │   └── player.js              Join flow, draw header, card marks, pattern preview, BINGO
 ├── server/
-│   ├── index.js               WebSocket message router
-│   └── store.js               In-memory JSON tree + atomic join/claim/draw + host cleanup
+│   ├── index.js               WebSocket message router + sendBeacon close endpoint
+│   └── store.js               In-memory JSON tree + atomic create/join/claim/draw + room sweep
 ├── scripts/
 │   └── print-lan-url.js       Prints LAN host URL at startup
 ├── tests/
@@ -197,7 +204,7 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 │   ├── announcer.test.js      Speech text, settings, voice selection, controller tests
 │   ├── shortcuts.test.js      Host shortcut guards and key mapping tests
 │   └── local-server.test.js   Join cap, claims, draw modes, restart, host cleanup
-├── database.rules.json        Permissive Firebase-emulator rules (Firebase mode only)
+├── database.rules.json        Authenticated, host-owned Firebase rules (Firebase mode only)
 ├── firebase.json              Firebase emulator host/port + rules reference
 ├── .firebaserc                demo-bingo project alias
 └── vite.config.js             MPA inputs + dev server settings
@@ -215,6 +222,11 @@ remove(path)
 subscribe(path, callback) -> unsubscribe
 serverTime()
 registerHostPresence(roomCode)
+heartbeatHost(roomCode, hostId)
+closeRoomBeacon(roomCode, hostId)   // local backend: sendBeacon/pagehide path
+sweepStaleRooms()                   // Firebase backend
+createRoom(roomCode, hostId, initialState)
+  -> { ok } | { error: "rooms_full" | "code_taken" }
 joinRoom(roomCode, playerId, name, card) -> { ok } | { error }
 claimRound(roomCode, playerId, round) -> { ok } | { error }
 startAutoDraw(roomCode, number, intervalSec) -> { ok } | { error }
@@ -226,11 +238,13 @@ setInterval(roomCode, intervalSec) -> { ok } | { error }
 finalizeClaim(roomCode, claimKey) -> { ok } | { error }
 rejectClaim(roomCode, claimKey, intervalSec) -> { ok } | { error }
 clearClaim(roomCode, claimKey) -> { ok } | { error }
-closeRoom(roomCode)
+closeRoom(roomCode, hostId?)        // local backend checks the host when supplied
 cleanupAbandonedRoom(roomCode)
 ```
 
 `subscribe()` fires immediately with the current value and again whenever anything at or below the path changes, matching Firebase's `onValue` behavior. `joinRoom`, `claimRound`, `startGame`, `startNextRound`, `startAutoDraw`, `setDrawMode`, and finalize/reject are atomic on both backends: they run as one step, so simultaneous joins cannot exceed 50 players and simultaneous BINGO claims produce exactly one winner.
+
+`createRoom()` is the only way to create a room and is the single 5-room guard. On the local backend the stale sweep, code check, cap check, `activeRooms/{CODE}`, and `rooms/{CODE}` write all happen inside one WebSocket message handler, so nothing else can interleave. On Firebase it runs a transaction on `activeRooms` that aborts at 5 children, then writes `rooms/{CODE}`; if that second write fails, the reserved index entry is removed so no half-created room is left behind. `host.js` only regenerates a code for `code_taken`; `rooms_full` shows the shared message.
 
 The concrete backend is selected by `VITE_BACKEND`:
 
@@ -244,6 +258,9 @@ Only the selected module is loaded.
 Both backends use the same tree:
 
 ```text
+activeRooms/
+  {CODE}: true                  // room-count index; deleted with the room
+
 rooms/
   {CODE}/
     createdAt: number
@@ -274,39 +291,64 @@ rooms/
     roundWinners/
       {ROUND}: { playerId, name, round, claimedAt }
     hostDisconnectedAt: number | null
+    hostLastSeenAt: number        // host heartbeat; stale after 2 × HOST_GRACE_MS
 ```
 
 The local server is the authority for joins and claims. It imports the same pure `js/game-logic.js` functions as the browser — including the single shared `checkWin({ mode, round, pattern, card, marks })` — and recomputes a claim from the saved card, marks, drawn list, mode, and pattern before accepting it. Firebase mode runs the equivalent check inside its transactions. The host browser still owns the draw pool and the auto-draw clock; the backend stores `drawMode`, `autoRunning`, and the next-draw timestamp so every client sees the same state.
 
 ---
 
-## Switching to Firebase later
+## Firebase setup (production)
 
-The Firebase backend is complete and uses the same interface. Nothing in `host.js`, `player.js`, or `game-logic.js` changes.
+The Firebase backend uses the same interface as the local server. Nothing in `host.js`, `player.js`, or `game-logic.js` changes. Firebase mode is only loaded when `VITE_BACKEND=firebase`, so the default local game never downloads the SDK.
 
-1. Edit **`js/backend/firebase-config.js`** — the only file containing Firebase config and `USE_EMULATOR`.
-2. Start Firebase emulator mode:
+**Manual Firebase Console steps** (do these once per project):
+
+1. **Create / open the project.** This repository targets the `bingo-night-52aaf` project.
+2. **Enable Anonymous Auth.** Console → **Authentication** → **Sign-in method** → **Anonymous** → **Enable** → Save. The app calls `signInAnonymously()` before its first read or write; without this, every request fails with a permission error.
+3. **Create the Realtime Database.** Console → **Realtime Database** → **Create Database**. The configured URL is `https://bingo-night-52aaf-default-rtdb.asia-southeast1.firebasedatabase.app`.
+4. **Paste the web app config.** Console → **Project settings** (gear) → **Your apps** → Web app → **SDK setup and configuration** → Config. Put the real `apiKey`, `messagingSenderId`, and `appId` into **`js/backend/firebase-config.js`**, or set the matching `VITE_FIREBASE_*` environment variables for the build (the existing `.env` does this). `authDomain`, `databaseURL`, and `projectId` already default to this project. `firebase-config.js` is the only app file that defines Firebase configuration.
+5. **Publish the rules.** Console → **Realtime Database** → **Rules**, paste the contents of **`database.rules.json`**, and click **Publish**. Alternatively run `firebase deploy --only database` after `firebase login` and selecting this project.
+6. **Authorize your site.** Console → **Authentication** → **Settings** → **Authorized domains**, then add every domain that serves the app (for example `localhost`, `your-project.vercel.app`, and any custom domain).
+7. Keep **`USE_EMULATOR = false`** in `js/backend/firebase-config.js` for the deployed app.
+
+The rules require `auth != null`. Hosts may write and delete only their own room; players may write only their own `players/{uid}` entry once in the lobby and their own `marks`. Room-level fields such as `drawn`, `current`, `status`, and `timer` are host-owned, and there is no public `rooms` listing. The `activeRooms` transaction is the primary 5-room guard; rules enforce `playerCount <= 50` and name length 1–12. Full cheat-proofing (server-side draw selection and claim validation) still needs a **Cloud Function** — see [Production notes](#production-notes).
+
+Analytics is optional. The Firebase backend tries to load it lazily only when the browser supports it, and silently ignores any failure. Gameplay never depends on Analytics.
+
+### Local Firebase emulator
+
+Firebase mode requires the Firebase CLI (installed as a dev dependency) and **Java 11 or newer** for the emulator.
+
+1. Set `USE_EMULATOR = true` in `js/backend/firebase-config.js`.
+2. Run:
 
    ```bash
    npm run dev:firebase
    ```
 
-   This sets `VITE_BACKEND=firebase`, starts Vite, and starts the Firebase Realtime Database emulator on port **9000** with the `demo-bingo` project.
+   This sets `VITE_BACKEND=firebase`, starts Vite, and starts the Realtime Database emulator on port **9000** with the `demo-bingo` project. The emulator runs in memory and resets when it stops.
 
-3. For a production build pointed at Firebase:
+### Deploying with Firebase + Vercel
 
-   ```bash
-   npx cross-env VITE_BACKEND=firebase npm run build
-   ```
+Vercel builds the three static pages with Vite; Firebase supplies auth, the database, and the rules.
 
-Firebase mode requires the Firebase CLI (installed as a dev dependency) and **Java 11 or newer** for the emulator. The emulator runs in memory and resets when it stops.
+1. Push the repository to GitHub and import it in Vercel.
+2. Use these project settings:
+   - **Framework preset:** Vite
+   - **Build command:** `npm run build`
+   - **Output directory:** `dist`
+   - **Environment variable:** `VITE_BACKEND=firebase` (Production, Preview, and Development as needed). You may also set the `VITE_FIREBASE_*` web-app values here instead of committing them.
+3. Deploy. Vite bakes `VITE_BACKEND` into the bundle at build time, so changing the variable requires a new deployment.
+4. Add the generated Vercel domains to **Authentication → Settings → Authorized domains** in Firebase Console.
+5. Confirm the production rules are published and Anonymous Auth is enabled. Open the deployed host page and check that a room is created without a `PERMISSION_DENIED` error.
+6. The Firebase web config is intentionally public (it identifies the project, not a secret). Protect data with the rules and, ideally, App Check and a Cloud Function for authoritative validation.
 
-Before deploying to a real Firebase project:
+For a manual production build:
 
-1. Set `USE_EMULATOR = false` in `js/backend/firebase-config.js`.
-2. Replace the demo config values with your Firebase Console web-app config.
-3. Replace `database.rules.json` with authenticated, room-scoped rules.
-4. Keep claim validation on a trusted server or Cloud Function if the game is exposed beyond a trusted LAN.
+```bash
+npx cross-env VITE_BACKEND=firebase npm run build
+```
 
 ---
 
@@ -330,6 +372,23 @@ You opened the host page through `localhost` or `127.0.0.1`. Use the LAN URL pri
 - The local server must be running on port **3001** (`npm run dev` starts it).
 - Local rooms are in memory, so restarting the server or closing the room invalidates old codes.
 - Joining closes as soon as the host starts the game. Start a new room to add late players.
+
+### “All 5 rooms are in use”
+
+The server/database already has five active rooms. This is a global cap, not a per-browser limit.
+
+- Ask a host to press **Close room**. The slot frees immediately.
+- If a host tab crashed or lost its connection, wait up to **45 seconds** (`HOST_GRACE_MS`) for the room to be swept automatically, then try again.
+- Reloading a host page on the same browser keeps its own room and does not free a slot.
+- In Firebase mode, make sure stale rooms are not blocked by rules: the app sweeps them before every create, and the `activeRooms` transaction refuses to go above five.
+
+### Firebase says `PERMISSION_DENIED`
+
+- Enable **Anonymous** sign-in in Firebase Console → Authentication → Sign-in method.
+- Publish the current **`database.rules.json`**.
+- Add the deployed domain to Authentication → Settings → Authorized domains.
+- Make sure `USE_EMULATOR` matches the environment: `false` for the real project, `true` only with the emulator.
+- The rules require the anonymous uid to own the room and its player record. Clear old `localStorage` if a browser is still using a pre-auth host/player id.
 
 ### Port 3001 is already in use
 
@@ -358,23 +417,24 @@ Only relevant for `npm run dev:firebase`:
 1. **Local, trusted play.** This version targets a trusted LAN. There is no authentication, moderation, or abuse protection.
 2. **The local server is in memory.** Restarting `npm run dev` clears every room. There is no database file to back up.
 3. **The host browser still runs the game loop.** It owns the draw pool, auto-draw clock, and pause state. The local server is authoritative for joins and BINGO claims, and Firebase mode mirrors that behavior with transactions.
-4. **One host per room.** The host identity is a `localStorage` value (`bingoNight.hostId`).
-5. **One player identity per browser.** Players are identified by `bingoNight.playerId` in `localStorage`. Clearing storage or using a private window creates a new identity and a new card.
+4. **One host per room.** In local mode the host identity is a `localStorage` value (`bingoNight.hostId`); in Firebase mode it is the anonymous Auth uid so the rules can prove ownership.
+5. **One player identity per browser.** In local mode players use `bingoNight.playerId` in `localStorage`; in Firebase mode they use their anonymous Auth uid. Clearing storage or using a private window creates a new identity and a new card.
 6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. There is no kick or leave flow; a closed player tab leaves their entry in the room.
-7. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
-8. **Blackout and Pattern modes are single-round games.** Their first valid claim finishes the game; there is no second round.
-9. **A pattern needs at least one selected cell besides the free center.** The center counts as marked when it is included. Extra marks outside the pattern are allowed.
-10. **The game mode is chosen in the lobby and then locked.** Start Another Game keeps the same mode and pattern for the next game.
-11. **A standard 75-ball card uses five numbers from each 15-number column.** Each column leaves ten numbers unused on that card.
-12. **Room codes are five characters** from an unambiguous alphabet (no I, O, 0, or 1).
-13. **The draw interval is 10–15 seconds.** The host can change it live; changes apply to the next scheduled draw. Manual mode has no timer.
-14. **Host presence is enforced by the local server.** A dropped host has 45 seconds to reconnect. Players also keep a fallback cleanup timer so an abandoned room is removed even if the server misses a notification.
-15. **A BINGO claim is final for the round.** Once validated, the round stops. Classic continues only when the host presses the next-round control; Blackout and Pattern go straight to the final overlay.
-16. **Start Another Game resets cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update. Players may join again while the room is back in the lobby.
-17. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
-18. **Wi-Fi is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.
-19. **Firebase is optional.** The default local flow never loads the Firebase SDK or its config. Firebase mode requires the config file, the emulator or a real project, and Java for the emulator.
-20. **The announcer is host-side only.** Spoken calls use the host browser's `speechSynthesis`; voice availability and pronunciation vary by browser and operating system. Announcer settings live in the host browser's `localStorage` and are not part of room state.
+7. **Five active rooms.** Room creation is atomic, so simultaneous creates can never exceed five. Closing a room or letting it go stale frees the slot.
+8. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
+9. **Blackout and Pattern modes are single-round games.** Their first valid claim finishes the game; there is no second round.
+10. **A pattern needs at least one selected cell besides the free center.** The center counts as marked when it is included. Extra marks outside the pattern are allowed.
+11. **The game mode is chosen in the lobby and then locked.** Start Another Game keeps the same mode and pattern for the next game.
+12. **A standard 75-ball card uses five numbers from each 15-number column.** Each column leaves ten numbers unused on that card.
+13. **Room codes are five characters** from an unambiguous alphabet (no I, O, 0, or 1).
+14. **The draw interval is 10–15 seconds.** The host can change it live; changes apply to the next scheduled draw. Manual mode has no timer.
+15. **Host presence is enforced by both backends.** A dropped host has 45 seconds to reconnect; explicit close and page exit delete immediately. Players also keep a fallback cleanup timer so an abandoned room is removed even if the server misses a notification.
+16. **A BINGO claim is final for the round.** Once validated, the round stops. Classic continues only when the host presses the next-round control; Blackout and Pattern go straight to the final overlay.
+17. **Start Another Game resets cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update. Players may join again while the room is back in the lobby.
+18. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
+19. **Wi-Fi is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.
+20. **Firebase is optional.** The default local flow never loads the Firebase SDK or its config. Firebase mode requires the config file, Anonymous Auth, published rules, and the emulator or a real project.
+21. **The announcer is host-side only.** Spoken calls use the host browser's `speechSynthesis`; voice availability and pronunciation vary by browser and operating system. Announcer settings live in the host browser's `localStorage` and are not part of room state.
 
 ---
 

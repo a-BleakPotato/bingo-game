@@ -1,16 +1,41 @@
 {
   "rules": {
-    // ─────────────────────────────────────────────────────────────
-    // LOCAL DEVELOPMENT ONLY.
-    // This permissive ruleset is safe only while the database runs in
-    // the Firebase emulator on your own machine / LAN.
-    //
-    // PHASE 2 REPLACEMENT:
-    // Before deploying to a real Firebase project, replace this file
-    // with authenticated rules (Firebase Auth + per-room membership)
-    // and move claim validation to a trusted server / Cloud Function.
-    // ─────────────────────────────────────────────────────────────
-    ".read": true,
-    ".write": true
+    ".read": false,
+    ".write": false,
+
+    "activeRooms": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      "$roomCode": {
+        ".validate": "newData.isBoolean()"
+      }
+    },
+
+    "rooms": {
+      "$roomCode": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('hostId').val() === auth.uid) || (data.exists() && data.child('hostId').val() === auth.uid) || (data.exists() && !newData.exists() && ((data.child('hostDisconnectedAt').val() != null && now - data.child('hostDisconnectedAt').val() >= 45000) || (data.child('hostLastSeenAt').val() != null && now - data.child('hostLastSeenAt').val() > 90000))))",
+        "playerCount": {
+          ".write": "auth != null",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50"
+        },
+        "players": {
+          "$playerId": {
+            ".write": "auth != null && $playerId === auth.uid && !data.exists() && data.parent().parent().child('status').val() === 'lobby'",
+            ".validate": "newData.hasChildren(['name', 'card']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12",
+            "marks": {
+              ".write": "auth != null && $playerId === auth.uid",
+              "$number": {
+                ".validate": "newData.isBoolean()"
+              }
+            }
+          }
+        },
+        "claim": {
+          ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('playerId').val() === auth.uid) || (data.exists() && !newData.exists() && data.parent().child('hostId').val() === auth.uid))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round']) && newData.child('playerId').val() === auth.uid)"
+        }
+      }
+    }
   }
 }

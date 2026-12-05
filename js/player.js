@@ -1,4 +1,5 @@
 import { getBackend } from './backend/index.js';
+import { HOST_GRACE_MS } from './limits.js';
 import {
   FREE_INDEX,
   formatBall,
@@ -19,8 +20,8 @@ import {
 
 const PLAYER_ID_KEY = 'bingoNight.playerId';
 const HOST_LEFT_MESSAGE = 'Host left, room closed.';
-const ROOM_CLOSED_MESSAGE = 'Room closed';
-const HOST_TIMEOUT_MS = 45_000;
+const ROOM_CLOSED_MESSAGE = 'Room closed.';
+const FLASH_KEY = 'bingoNight.flash';
 
 const $ = (id) => document.getElementById(id);
 
@@ -101,6 +102,9 @@ function makeId() {
 }
 
 function getPlayerId() {
+  // Firebase Auth owns the identity there, so the anonymous uid must be the
+  // player key; RTDB rules only let that uid write its own player record.
+  if (backend?.userId) return backend.userId;
   try {
     let id = localStorage.getItem(PLAYER_ID_KEY);
     if (!id) {
@@ -269,6 +273,34 @@ function connectToRoom(code) {
   });
 }
 
+function clearStoredRoomState() {
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index);
+      if (key && /^bingoNight\.(room|playerRoom|roomCode)/i.test(key)) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // localStorage can be unavailable in private/locked-down browsers.
+  }
+
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('room')) {
+    url.searchParams.delete('room');
+    history.replaceState({}, '', url);
+  }
+}
+
+function returnToLanding(message) {
+  try {
+    sessionStorage.setItem(FLASH_KEY, message);
+  } catch {
+    // sessionStorage can be unavailable; the redirect still works.
+  }
+  window.location.assign('/');
+}
+
 function handleRoomGone() {
   const last = state.lastRoom;
   const wasJoined = state.joined;
@@ -276,20 +308,24 @@ function handleRoomGone() {
   const message = state.cleanupReason || inferred;
 
   detachRoomListeners();
+  clearStoredRoomState();
   state.room = null;
   state.lastRoom = null;
   state.cleanupReason = null;
 
   if (wasJoined) {
-    showClosedScreen(message);
-  } else {
-    showCodeScreen({
-      message:
-        message === HOST_LEFT_MESSAGE
-          ? HOST_LEFT_MESSAGE
-          : 'That room closed before you joined. Ask the host for a current code.',
-    });
+    // The room is gone for good. Clear the room-scoped state and send the
+    // player back to the landing page with the reason.
+    returnToLanding(message);
+    return;
   }
+
+  showCodeScreen({
+    message:
+      message === HOST_LEFT_MESSAGE
+        ? HOST_LEFT_MESSAGE
+        : 'That room closed before you joined. Ask the host for a current code.',
+  });
 }
 
 async function scheduleHostCleanup(room) {
@@ -310,7 +346,7 @@ async function scheduleHostCleanup(room) {
   }
 
   const elapsed = now - disconnectedAt;
-  const delay = Math.max(0, HOST_TIMEOUT_MS - elapsed) + 120;
+  const delay = Math.max(0, HOST_GRACE_MS - elapsed) + 120;
 
   state.hostCleanupTimer = setTimeout(() => {
     void cleanupAbandonedRoom();
@@ -974,6 +1010,9 @@ async function init() {
     showCodeScreen({ message: 'Could not start the game client. Reload the page.' });
     return;
   }
+
+  // Re-read after auth so the Firebase anonymous uid becomes the player key.
+  state.playerId = getPlayerId();
 
   const requestedCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
   if (requestedCode.length === 5) {

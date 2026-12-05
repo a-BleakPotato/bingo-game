@@ -1,5 +1,4 @@
 import {
-  MAX_PLAYERS,
   ROUNDS,
   isGameComplete,
   isValidCard,
@@ -11,9 +10,8 @@ import {
   normalizePattern,
   validateClaim,
 } from '../js/game-logic.js';
+import { HOST_GRACE_MS, MAX_PLAYERS, MAX_ROOMS, isRoomStale } from '../js/limits.js';
 import { getClaimKey } from '../js/backend/claim-key.js';
-
-export const HOST_GRACE_MS = 45_000;
 
 function normalizePath(path) {
   if (path === null || path === undefined) return '';
@@ -133,6 +131,48 @@ export function createStore({
     }
   }
 
+  function activeRoomCodes() {
+    const index = readRaw('activeRooms');
+    if (!isPlainObject(index)) return [];
+    return Object.keys(index).filter((code) => Boolean(index[code]));
+  }
+
+  function removeRoomAndIndex(roomCode) {
+    hostTokens.delete(roomCode);
+    clearCleanup(roomCode);
+    const changed = [
+      ...applySet(`rooms/${roomCode}`, null),
+      ...applySet(`activeRooms/${roomCode}`, null),
+    ];
+    reconcileRoomTracking();
+    publish(changed);
+    return { ok: true };
+  }
+
+  function staleRoomCodes() {
+    const stale = [];
+    for (const code of activeRoomCodes()) {
+      const room = readRaw(`rooms/${code}`);
+      if (!room) {
+        stale.push(code);
+        continue;
+      }
+      if (isRoomStale(room, now(), hostGraceMs)) stale.push(code);
+    }
+    return stale;
+  }
+
+  /**
+   * Drop rooms whose host is gone before a new room is created. Even though
+   * Node processes one message at a time, doing this inside the same call keeps
+   * "check the cap" and "free stale slots" a single atomic step.
+   */
+  function sweepStaleRooms() {
+    for (const code of staleRoomCodes()) {
+      removeRoomAndIndex(code);
+    }
+  }
+
   function reconcileRoomTracking() {
     for (const code of [...hostTokens.keys()]) {
       if (!readRaw(`rooms/${code}`)) hostTokens.delete(code);
@@ -154,17 +194,12 @@ export function createStore({
       cleanupTimers.delete(roomCode);
       const room = readRaw(`rooms/${roomCode}`);
       if (!room) return;
-      if (hostTokens.has(roomCode)) return;
-
-      const disconnectedAt = Number(room.hostDisconnectedAt);
-      if (!Number.isFinite(disconnectedAt)) return;
-      if (now() - disconnectedAt < hostGraceMs) {
+      if (!isRoomStale(room, now(), hostGraceMs)) {
         scheduleCleanup(roomCode);
         return;
       }
 
-      hostTokens.delete(roomCode);
-      publish(applySet(`rooms/${roomCode}`, null));
+      removeRoomAndIndex(roomCode);
     }, hostGraceMs + 75);
 
     if (typeof timer?.unref === 'function') timer.unref();
@@ -206,9 +241,53 @@ export function createStore({
     };
   }
 
-  function createRoom(roomCode, room) {
-    if (readRaw(`rooms/${roomCode}`)) return { ok: false, error: 'taken' };
-    publish(applySet(`rooms/${roomCode}`, room));
+  function createRoom(roomCode, hostId, initialState) {
+    // Accept both createRoom(code, hostId, room) and the older
+    // createRoom(code, room) form used by a few internal callers/tests.
+    let host = hostId;
+    let initial = initialState;
+    if (initial === undefined && hostId && typeof hostId === 'object') {
+      initial = hostId;
+      host = hostId.hostId ?? null;
+    }
+
+    sweepStaleRooms();
+
+    const existing = readRaw(`rooms/${roomCode}`);
+    if (existing && !isRoomStale(existing, now(), hostGraceMs)) {
+      return { ok: false, error: 'code_taken' };
+    }
+    if (existing) removeRoomAndIndex(roomCode);
+
+    if (readRaw(`activeRooms/${roomCode}`)) {
+      if (!readRaw(`rooms/${roomCode}`)) {
+        publish(applySet(`activeRooms/${roomCode}`, null));
+      }
+      if (readRaw(`activeRooms/${roomCode}`)) {
+        return { ok: false, error: 'code_taken' };
+      }
+    }
+
+    if (activeRoomCodes().length >= MAX_ROOMS) {
+      return { ok: false, error: 'rooms_full' };
+    }
+
+    const timestamp = now();
+    const room = {
+      ...(clone(initial) ?? {}),
+      hostId: host,
+      hostDisconnectedAt: null,
+      hostLastSeenAt: timestamp,
+    };
+
+    // Both writes are applied before publish(), so subscribers never observe a
+    // room without its index entry (or an index entry without a room).
+    const changed = [
+      ...applySet(`activeRooms/${roomCode}`, true),
+      ...applySet(`rooms/${roomCode}`, room),
+    ];
+    reconcileRoomTracking();
+    publish(changed);
     return { ok: true };
   }
 
@@ -592,9 +671,35 @@ export function createStore({
     hostTokens.set(roomCode, token);
     clearCleanup(roomCode);
 
-    if (room.hostDisconnectedAt !== null && room.hostDisconnectedAt !== undefined) {
-      publish(applyMerge(`rooms/${roomCode}`, { hostDisconnectedAt: null }));
+    if (readRaw(`activeRooms/${roomCode}`) !== true) {
+      publish(applySet(`activeRooms/${roomCode}`, true));
     }
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        hostDisconnectedAt: null,
+        hostLastSeenAt: now(),
+      }),
+    );
+  }
+
+  function heartbeatHost(roomCode, hostId = null) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (hostId && room.hostId && room.hostId !== hostId) {
+      return { ok: false, error: 'host' };
+    }
+
+    clearCleanup(roomCode);
+    const changed = applyMerge(`rooms/${roomCode}`, {
+      hostDisconnectedAt: null,
+      hostLastSeenAt: now(),
+    });
+    if (readRaw(`activeRooms/${roomCode}`) !== true) {
+      changed.push(...applySet(`activeRooms/${roomCode}`, true));
+    }
+    publish(changed);
+    return { ok: true };
   }
 
   function unregisterHost(roomCode, token) {
@@ -608,22 +713,29 @@ export function createStore({
     scheduleCleanup(roomCode);
   }
 
-  function closeRoom(roomCode) {
-    hostTokens.delete(roomCode);
-    clearCleanup(roomCode);
-    publish(applySet(`rooms/${roomCode}`, null));
-    return { ok: true };
+  function closeRoom(roomCode, hostId = null) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return removeRoomAndIndex(roomCode);
+    if (hostId && room.hostId && room.hostId !== hostId) {
+      return { ok: false, error: 'host' };
+    }
+    return removeRoomAndIndex(roomCode);
   }
 
   function cleanupAbandonedRoom(roomCode) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
-
-    const disconnectedAt = Number(room.hostDisconnectedAt);
-    if (!room.hostDisconnectedAt || !Number.isFinite(disconnectedAt)) {
-      return { ok: false, error: 'connected' };
+    if (!isRoomStale(room, now(), hostGraceMs)) {
+      const disconnectedAt = Number(room.hostDisconnectedAt);
+      if (
+        room.hostDisconnectedAt === null ||
+        room.hostDisconnectedAt === undefined ||
+        !Number.isFinite(disconnectedAt)
+      ) {
+        return { ok: false, error: 'connected' };
+      }
+      return { ok: false, error: 'grace' };
     }
-    if (now() - disconnectedAt < hostGraceMs) return { ok: false, error: 'grace' };
 
     return closeRoom(roomCode);
   }
@@ -648,9 +760,11 @@ export function createStore({
     rejectClaim,
     clearClaim,
     registerHost,
+    heartbeatHost,
     unregisterHost,
     closeRoom,
     cleanupAbandonedRoom,
+    sweepStaleRooms,
     hostGraceMs,
   };
 }

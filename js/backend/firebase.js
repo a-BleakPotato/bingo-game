@@ -1,8 +1,6 @@
-import { initializeApp } from 'firebase/app';
 import {
   connectDatabaseEmulator,
   get,
-  getDatabase,
   onDisconnect,
   onValue,
   ref,
@@ -12,8 +10,8 @@ import {
   set as setAt,
   update as updateAt,
 } from 'firebase/database';
+import { getAuth, signInAnonymously } from 'firebase/auth';
 import {
-  MAX_PLAYERS,
   ROUNDS,
   isGameComplete,
   isValidCard,
@@ -25,10 +23,10 @@ import {
   numberToLetter,
   validateClaim,
 } from '../game-logic.js';
-import { EMULATOR_PORT, USE_EMULATOR, firebaseConfig } from './firebase-config.js';
+import { HOST_GRACE_MS, MAX_PLAYERS, MAX_ROOMS, isRoomStale } from '../limits.js';
+import { EMULATOR_PORT, USE_EMULATOR, app, db } from './firebase-config.js';
 import { getClaimKey } from './claim-key.js';
 
-const HOST_TIMEOUT_MS = 45_000;
 const ALL_NUMBERS = 75;
 
 function clampInterval(value) {
@@ -39,14 +37,38 @@ function clampInterval(value) {
  * Firebase Realtime Database backend. Loaded only when VITE_BACKEND=firebase.
  * Everything below mirrors js/backend/local.js operation-for-operation.
  */
-export function createFirebaseBackend() {
-  const app = initializeApp(firebaseConfig);
-  const db = getDatabase(app);
-
+export async function createFirebaseBackend() {
   if (USE_EMULATOR) {
     const emulatorHost = window.location.hostname.replace(/^\[|\]$/g, '');
     connectDatabaseEmulator(db, emulatorHost, EMULATOR_PORT);
   }
+
+  // The Realtime Database rules require an authenticated user. Sign in before
+  // returning the backend so no read or write can race ahead of auth.
+  const auth = getAuth(app);
+  let userId = auth.currentUser?.uid ?? null;
+  if (!userId) {
+    try {
+      const credential = await signInAnonymously(auth);
+      userId = credential.user.uid;
+    } catch (error) {
+      throw new Error(
+        'Firebase sign-in failed. Enable Anonymous authentication in Firebase Console → Authentication → Sign-in method.',
+        { cause: error },
+      );
+    }
+  }
+
+  // Analytics is optional and never required for gameplay. Load it lazily and
+  // ignore every failure (unsupported browser, missing measurementId, or CORS).
+  void (async () => {
+    try {
+      const { getAnalytics, isSupported } = await import('firebase/analytics');
+      if (await isSupported()) getAnalytics(app);
+    } catch {
+      // Analytics is best-effort only.
+    }
+  })();
 
   let clockOffset = 0;
   onValue(
@@ -72,135 +94,192 @@ export function createFirebaseBackend() {
     return snapshot.val() ?? null;
   }
 
+  /**
+   * Remove rooms whose host has been gone long enough. This is best-effort:
+   * the RTDB rules allow a stale room to be deleted, but the activeRooms
+   * transaction below remains the real guard against exceeding the cap.
+   */
+  async function sweepStaleRooms() {
+    let index;
+    try {
+      index = await getPath('activeRooms');
+    } catch {
+      return;
+    }
+    if (!index || typeof index !== 'object') return;
+
+    for (const [roomCode, present] of Object.entries(index)) {
+      if (!present) {
+        await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+        continue;
+      }
+      const room = await getPath(`rooms/${roomCode}`).catch(() => null);
+      if (!room || isRoomStale(room, serverNow(), HOST_GRACE_MS)) {
+        await removeAt(roomRef(roomCode)).catch(() => {});
+        await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+      }
+    }
+  }
+
   async function joinRoom(roomCode, playerId, name, card) {
     if (!isValidCard(card)) return { ok: false, error: 'card' };
 
-    let failure = null;
-    const result = await runTransaction(
-      roomRef(roomCode),
-      (current) => {
-        if (!current) {
-          failure = 'missing';
-          return;
-        }
-        if (current.players?.[playerId]) {
-          failure = 'already';
-          return;
-        }
-        if (current.status !== 'lobby') {
-          failure = 'started';
-          return;
-        }
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.players?.[playerId]) return { ok: false, error: 'already' };
+    if (room.status !== 'lobby') return { ok: false, error: 'started' };
 
-        const players = current.players ?? {};
-        const count = Number(current.playerCount ?? Object.keys(players).length);
+    const players = room.players ?? {};
+    const startingCount = Number(room.playerCount ?? Object.keys(players).length);
+    if (startingCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
+    if (Object.values(players).some((player) => namesMatch(player.name, name))) {
+      return { ok: false, error: 'duplicate' };
+    }
+
+    // The room-level transaction is host-only under the RTDB rules. Players may
+    // claim a slot by transacting on playerCount and then writing only their own
+    // player record; the host remains the sole authority for the rest of room.
+    let failure = null;
+    const countRef = ref(db, `rooms/${roomCode}/playerCount`);
+    const result = await runTransaction(
+      countRef,
+      (current) => {
+        const count = Number(current ?? startingCount);
+        if (!Number.isFinite(count)) return startingCount + 1;
         if (count >= MAX_PLAYERS) {
           failure = 'full';
           return;
         }
-        if (Object.values(players).some((player) => namesMatch(player.name, name))) {
-          failure = 'duplicate';
-          return;
-        }
-
-        return {
-          ...current,
-          playerCount: count + 1,
-          players: {
-            ...players,
-            [playerId]: {
-              name: normalizeName(name),
-              joinedAt: serverNow(),
-              card,
-              marks: { 0: true },
-            },
-          },
-        };
+        return count + 1;
       },
       { applyLocally: false },
     );
 
-    if (result.committed) return { ok: true };
-    return { ok: false, error: failure ?? 'failed' };
+    if (!result.committed) return { ok: false, error: failure ?? 'full' };
+
+    try {
+      await setAt(ref(db, `rooms/${roomCode}/players/${playerId}`), {
+        name: normalizeName(name),
+        joinedAt: serverNow(),
+        card,
+        marks: { 0: true },
+      });
+    } catch (error) {
+      await runTransaction(
+        countRef,
+        (current) => Math.max(0, Number(current ?? 1) - 1),
+        { applyLocally: false },
+      ).catch(() => {});
+      throw error;
+    }
+
+    return { ok: true };
   }
 
   async function claimRound(roomCode, playerId, round) {
+    // Players cannot write room status/timer under the rules. They only post a
+    // claim; the host validates it and owns the status transition. Full
+    // cheat-proofing of that validation needs a Cloud Function.
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.claim) return { ok: false, error: 'taken' };
+    if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+    if (Number(room.round) !== Number(round)) return { ok: false, error: 'round' };
+
+    const player = room.players?.[playerId];
+    if (!player) return { ok: false, error: 'player' };
+
+    const validation = validateClaim({
+      card: player.card,
+      marks: player.marks,
+      drawn: room.drawn,
+      round: room.round,
+      mode: room.mode,
+      pattern: room.pattern,
+    });
+    if (!validation.valid) {
+      return { ok: false, error: validation.reason || 'invalid' };
+    }
+
+    const claim = {
+      playerId,
+      name: normalizeName(player.name),
+      round: Number(room.round),
+      claimedAt: serverNow(),
+      wasAutoRunning: room.autoRunning === true,
+    };
+
     let failure = null;
     const result = await runTransaction(
-      roomRef(roomCode),
+      ref(db, `rooms/${roomCode}/claim`),
       (current) => {
-        if (!current) {
-          failure = 'missing';
-          return;
-        }
-        if (current.claim) {
+        if (current) {
           failure = 'taken';
           return;
         }
-        if (current.status !== 'playing') {
-          failure = 'not-playing';
-          return;
-        }
-        if (Number(current.round) !== Number(round)) {
-          failure = 'round';
-          return;
-        }
-
-        const player = current.players?.[playerId];
-        if (!player) {
-          failure = 'player';
-          return;
-        }
-
-        const validation = validateClaim({
-          card: player.card,
-          marks: player.marks,
-          drawn: current.drawn,
-          round: current.round,
-          mode: current.mode,
-          pattern: current.pattern,
-        });
-        if (!validation.valid) {
-          failure = validation.reason || 'invalid';
-          return;
-        }
-
-        return {
-          ...current,
-          claim: {
-            playerId,
-            name: normalizeName(player.name),
-            round: Number(current.round),
-            claimedAt: serverNow(),
-            wasAutoRunning: current.autoRunning === true,
-          },
-          status: 'roundOver',
-          autoRunning: false,
-          timer: {
-            ...(current.timer ?? {}),
-            nextDrawAt: null,
-            pausedRemainingMs: 0,
-          },
-        };
+        return claim;
       },
       { applyLocally: false },
     );
 
-    if (result.committed) return { ok: true };
+    if (result.committed) return { ok: true, claim };
     return { ok: false, error: failure ?? 'failed' };
   }
 
-  async function createRoom(roomCode, room) {
-    const result = await runTransaction(
-      roomRef(roomCode),
+  async function createRoom(roomCode, hostId, initialState) {
+    await sweepStaleRooms();
+
+    const existingRoom = await getPath(`rooms/${roomCode}`).catch(() => null);
+    if (existingRoom && !isRoomStale(existingRoom, serverNow(), HOST_GRACE_MS)) {
+      return { ok: false, error: 'code_taken' };
+    }
+    if (existingRoom) {
+      await removeAt(roomRef(roomCode)).catch(() => {});
+      await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+    }
+
+    let failure = null;
+    const indexResult = await runTransaction(
+      ref(db, 'activeRooms'),
       (current) => {
-        if (current !== null) return;
-        return room;
+        const raw = current && typeof current === 'object' ? current : {};
+        // Ignore leftover null markers so the count reflects real rooms.
+        const index = Object.fromEntries(
+          Object.entries(raw).filter(([, present]) => Boolean(present)),
+        );
+        if (index[roomCode]) {
+          failure = 'code_taken';
+          return;
+        }
+        if (Object.keys(index).length >= MAX_ROOMS) {
+          failure = 'rooms_full';
+          return;
+        }
+        return { ...index, [roomCode]: true };
       },
       { applyLocally: false },
     );
 
-    return result.committed ? { ok: true } : { ok: false, error: 'taken' };
+    if (!indexResult.committed) {
+      return { ok: false, error: failure ?? 'rooms_full' };
+    }
+
+    const room = {
+      ...(initialState ?? {}),
+      hostId,
+      hostDisconnectedAt: null,
+      hostLastSeenAt: serverNow(),
+    };
+
+    try {
+      await setAt(roomRef(roomCode), room);
+    } catch (error) {
+      // Never leave a reserved slot behind if the room write failed.
+      await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+      throw error;
+    }
+
+    return { ok: true };
   }
 
   async function drawBall(roomCode, number, intervalSec) {
@@ -681,19 +760,38 @@ export function createFirebaseBackend() {
   function registerHostPresence(roomCode) {
     unregisterHostPresence();
 
-    const presenceRef = ref(db, `rooms/${roomCode}/hostDisconnectedAt`);
+    const disconnectedRef = ref(db, `rooms/${roomCode}/hostDisconnectedAt`);
+    const heartbeatRef = ref(db, `rooms/${roomCode}/hostLastSeenAt`);
+
     const unsubscribe = onValue(
       ref(db, '.info/connected'),
       (snapshot) => {
         if (snapshot.val() !== true) return;
         void (async () => {
           try {
-            await onDisconnect(presenceRef).set(serverTimestamp());
+            // If the host vanishes without closing the room, mark when that
+            // happened. Rooms with an old marker are swept after the shared
+            // grace period. The activeRooms index is removed by that sweep (or
+            // immediately by closeRoom), so a reconnect inside the grace
+            // period keeps the room and its slot.
+            await onDisconnect(disconnectedRef).set(serverTimestamp());
+
             const current = await get(ref(db, `rooms/${roomCode}`));
             const room = current.val();
-            if (room && room.hostDisconnectedAt !== null && room.hostDisconnectedAt !== undefined) {
-              await setAt(presenceRef, null);
+            if (!room) return;
+
+            const updates = { hostLastSeenAt: serverTimestamp() };
+            if (
+              room.hostDisconnectedAt !== null &&
+              room.hostDisconnectedAt !== undefined
+            ) {
+              updates.hostDisconnectedAt = null;
             }
+            const indexSnapshot = await get(ref(db, `activeRooms/${roomCode}`));
+            if (indexSnapshot.val() !== true) {
+              await setAt(ref(db, `activeRooms/${roomCode}`), true);
+            }
+            await updateAt(ref(db, `rooms/${roomCode}`), updates);
           } catch {
             // .info/connected fires again after a network blip.
           }
@@ -702,47 +800,61 @@ export function createFirebaseBackend() {
       () => {},
     );
 
-    presence = { roomCode, presenceRef, unsubscribe };
+    presence = { roomCode, disconnectedRef, heartbeatRef, unsubscribe };
   }
 
   function unregisterHostPresence() {
     if (!presence) return;
     presence.unsubscribe();
-    void onDisconnect(presence.presenceRef).cancel().catch(() => {});
+    void onDisconnect(presence.disconnectedRef).cancel().catch(() => {});
     presence = null;
+  }
+
+  async function heartbeatHost(roomCode, hostId = null) {
+    const snapshot = await get(roomRef(roomCode)).catch(() => null);
+    const room = snapshot?.val();
+    if (!room) return { ok: false, error: 'missing' };
+    if (hostId && room.hostId && room.hostId !== hostId) {
+      return { ok: false, error: 'host' };
+    }
+
+    await updateAt(roomRef(roomCode), {
+      hostDisconnectedAt: null,
+      hostLastSeenAt: serverNow(),
+    });
+    const indexSnapshot = await get(ref(db, `activeRooms/${roomCode}`));
+    if (indexSnapshot.val() !== true) {
+      await setAt(ref(db, `activeRooms/${roomCode}`), true);
+    }
+    return { ok: true };
   }
 
   async function closeRoom(roomCode) {
     unregisterHostPresence();
     await removeAt(roomRef(roomCode));
+    await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
     return { ok: true };
   }
 
   async function cleanupAbandonedRoom(roomCode) {
-    let failure = null;
-    const result = await runTransaction(
-      roomRef(roomCode),
-      (current) => {
-        if (!current) {
-          failure = 'missing';
-          return;
-        }
-        const disconnectedAt = Number(current.hostDisconnectedAt);
-        if (!current.hostDisconnectedAt || !Number.isFinite(disconnectedAt)) {
-          failure = 'connected';
-          return;
-        }
-        if (serverNow() - disconnectedAt < HOST_TIMEOUT_MS) {
-          failure = 'grace';
-          return;
-        }
-        return null;
-      },
-      { applyLocally: false },
-    );
+    const snapshot = await get(roomRef(roomCode));
+    const room = snapshot.val();
+    if (!room) return { ok: false, error: 'missing' };
+    if (!isRoomStale(room, serverNow(), HOST_GRACE_MS)) {
+      const disconnectedAt = Number(room.hostDisconnectedAt);
+      if (
+        room.hostDisconnectedAt === null ||
+        room.hostDisconnectedAt === undefined ||
+        !Number.isFinite(disconnectedAt)
+      ) {
+        return { ok: false, error: 'connected' };
+      }
+      return { ok: false, error: 'grace' };
+    }
 
-    if (result.committed) return { ok: true };
-    return { ok: false, error: failure ?? 'failed' };
+    await removeAt(roomRef(roomCode)).catch(() => {});
+    await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+    return { ok: true };
   }
 
   function onStatus(callback) {
@@ -755,6 +867,7 @@ export function createFirebaseBackend() {
 
   return {
     name: 'firebase',
+    userId,
     get: getPath,
     set: async (path, value) => setAt(ref(db, path), value),
     update: async (path, value) => updateAt(ref(db, path), value),
@@ -769,6 +882,8 @@ export function createFirebaseBackend() {
     serverTime: async () => serverNow(),
     onStatus,
     registerHostPresence,
+    heartbeatHost,
+    sweepStaleRooms,
     createRoom,
     joinRoom,
     claimRound,

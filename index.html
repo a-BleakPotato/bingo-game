@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#fff7e8" />
     <meta
       name="description"
-      content="Bingo Night is a realtime party bingo game for you and up to 19 friends on the same Wi-Fi."
+      content="Bingo Night is a realtime party bingo game for up to 50 players per room, with five rooms at a time."
     />
     <title>Bingo Night — One screen. Everybody plays.</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -61,6 +61,9 @@
               <p class="form-error" id="joinError" role="alert" hidden></p>
             </form>
           </div>
+
+          <p class="landing-notice" id="landingNotice" role="status" hidden></p>
+          <p class="landing-room-limit" id="roomLimitNote" role="status" hidden></p>
 
           <div class="landing-footnote" aria-label="Game features">
             <span>Realtime cards</span>
@@ -121,9 +124,42 @@
     </div>
 
     <script type="module">
+      import { getBackend } from '/js/backend/index.js';
+      import { MAX_ROOMS, ROOMS_FULL_MESSAGE } from '/js/limits.js';
+
       const form = document.querySelector('#joinForm');
       const input = document.querySelector('#roomCode');
       const error = document.querySelector('#joinError');
+      const limitNote = document.querySelector('#roomLimitNote');
+      const notice = document.querySelector('#landingNotice');
+
+      try {
+        const flash = sessionStorage.getItem('bingoNight.flash');
+        if (flash) {
+          notice.textContent = flash;
+          notice.hidden = false;
+          sessionStorage.removeItem('bingoNight.flash');
+        }
+      } catch {
+        // sessionStorage can be unavailable; skip the flash message.
+      }
+
+      void (async () => {
+        try {
+          const backend = await getBackend();
+          backend.subscribe('activeRooms', (index) => {
+            const count = index ? Object.values(index).filter(Boolean).length : 0;
+            limitNote.hidden = false;
+            limitNote.dataset.full = count >= MAX_ROOMS ? 'true' : 'false';
+            limitNote.textContent =
+              count >= MAX_ROOMS
+                ? ROOMS_FULL_MESSAGE
+                : `Rooms in use: ${count}/${MAX_ROOMS}`;
+          });
+        } catch {
+          // The landing page still works when the backend is unavailable.
+        }
+      })();
 
       input.addEventListener('input', () => {
         const normalized = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);

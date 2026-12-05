@@ -1,9 +1,11 @@
+import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createStore } from './store.js';
 
 const PORT = Number(process.env.PORT) || 3001;
 const HOST = process.env.HOST || '0.0.0.0';
+const MAX_BODY_BYTES = 8 * 1024;
 
 function sendResult(ws, id, value = null, error = null) {
   if (id === null || id === undefined || ws.readyState !== 1) return;
@@ -18,6 +20,78 @@ function sendResult(ws, id, value = null, error = null) {
   );
 }
 
+function readJsonBody(request) {
+  return new Promise((resolve) => {
+    let body = '';
+    let settled = false;
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    request.on('data', (chunk) => {
+      if (settled) return;
+      body += chunk;
+      if (body.length > MAX_BODY_BYTES) {
+        finish(null);
+        request.destroy();
+      }
+    });
+    request.on('end', () => {
+      try {
+        finish(JSON.parse(body || '{}'));
+      } catch {
+        finish(null);
+      }
+    });
+    request.on('error', () => finish(null));
+  });
+}
+
+/**
+ * Small HTTP surface used by navigator.sendBeacon()/keepalive fetches on
+ * pagehide, where waiting for a WebSocket round-trip is not reliable.
+ */
+function handleHttpRequest(store, request, response) {
+  response.setHeader('Access-Control-Allow-Origin', '*');
+  response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+  if (request.method === 'OPTIONS') {
+    response.writeHead(204);
+    response.end();
+    return;
+  }
+
+  const url = new URL(request.url || '/', 'http://localhost');
+  if (request.method !== 'POST' || (url.pathname !== '/close-room' && url.pathname !== '/heartbeat')) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+
+  void readJsonBody(request).then((body) => {
+    const roomCode = typeof body?.roomCode === 'string' ? body.roomCode.trim() : '';
+    const hostId = typeof body?.hostId === 'string' ? body.hostId : null;
+
+    if (roomCode) {
+      if (url.pathname === '/close-room') {
+        const room = store.read(`rooms/${roomCode}`);
+        if (room && hostId && room.hostId === hostId) {
+          store.closeRoom(roomCode);
+        }
+      } else {
+        store.heartbeatHost(roomCode, hostId);
+      }
+    }
+
+    response.writeHead(204);
+    response.end();
+  });
+}
+
 /**
  * Start the local game server. The store owns the whole in-memory database and
  * every atomic rule; this layer only translates WebSocket messages.
@@ -27,7 +101,12 @@ export function createGameServer({
   host = HOST,
   store = createStore(),
 } = {}) {
-  const wss = new WebSocketServer({ host, port });
+  const httpServer = createServer((request, response) =>
+    handleHttpRequest(store, request, response),
+  );
+  const wss = new WebSocketServer({ server: httpServer });
+
+  httpServer.listen(port, host);
 
   wss.on('connection', (ws) => {
     const subscriptions = new Map();
@@ -103,7 +182,15 @@ export function createGameServer({
             break;
           }
           case 'createRoom': {
-            sendResult(ws, id, store.createRoom(message.roomCode, message.room));
+            sendResult(
+              ws,
+              id,
+              store.createRoom(message.roomCode, message.hostId, message.room),
+            );
+            break;
+          }
+          case 'heartbeatHost': {
+            sendResult(ws, id, store.heartbeatHost(message.roomCode, message.hostId));
             break;
           }
           case 'joinRoom': {
@@ -183,7 +270,7 @@ export function createGameServer({
             break;
           }
           case 'closeRoom': {
-            const result = store.closeRoom(message.roomCode);
+            const result = store.closeRoom(message.roomCode, message.hostId);
             if (ws.hostRoom === message.roomCode) ws.hostRoom = null;
             sendResult(ws, id, result);
             break;
@@ -217,11 +304,18 @@ export function createGameServer({
 
   return {
     wss,
+    httpServer,
     store,
     close() {
       return new Promise((resolve) => {
         for (const client of wss.clients) client.terminate();
-        wss.close(() => resolve());
+        wss.close(() => {
+          if (!httpServer.listening) {
+            resolve();
+            return;
+          }
+          httpServer.close(() => resolve());
+        });
       });
     },
   };
@@ -232,10 +326,10 @@ const isMain =
 
 if (isMain) {
   const server = createGameServer();
-  server.wss.on('listening', () => {
+  server.httpServer.on('listening', () => {
     console.log(`Bingo local server listening on ws://${HOST}:${PORT}`);
   });
-  server.wss.on('error', (error) => {
+  server.httpServer.on('error', (error) => {
     if (error?.code === 'EADDRINUSE') {
       console.error(`Port ${PORT} is already in use. Stop the other server or set PORT.`);
     } else {

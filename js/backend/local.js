@@ -13,9 +13,11 @@ function makeError(message) {
  * backend interface, so it never touches WebSocket APIs directly.
  */
 export function createLocalBackend() {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const pageProtocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
+  const protocol = pageProtocol === 'https:' ? 'wss:' : 'ws:';
   const hostname = window.location.hostname || 'localhost';
   const url = `${protocol}//${hostname}:${SERVER_PORT}`;
+  const httpBase = `${pageProtocol}//${hostname}:${SERVER_PORT}`;
 
   let socket = null;
   let connected = false;
@@ -251,6 +253,42 @@ export function createLocalBackend() {
     else connect();
   }
 
+  function heartbeatHost(roomCode, hostId = null) {
+    if (connected) return request('heartbeatHost', { roomCode, hostId });
+    return Promise.resolve({ ok: false, error: 'offline' });
+  }
+
+  /**
+   * Fire-and-forget close used from pagehide/beforeunload. sendBeacon is the
+   * only reliable way to get a final request out while the page is unloading;
+   * keepalive fetch covers browsers without it.
+   */
+  function closeRoomBeacon(roomCode, hostId = null) {
+    presenceRoom = null;
+    if (!roomCode) return false;
+
+    const payload = JSON.stringify({ roomCode, hostId });
+    const endpoint = `${httpBase}/close-room`;
+
+    try {
+      if (navigator.sendBeacon?.(endpoint, payload)) return true;
+    } catch {
+      // Fall through to fetch with keepalive.
+    }
+
+    try {
+      void fetch(endpoint, {
+        method: 'POST',
+        body: payload,
+        keepalive: true,
+        headers: { 'Content-Type': 'text/plain' },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function claimKey(claim) {
     return getClaimKey(claim);
   }
@@ -259,6 +297,7 @@ export function createLocalBackend() {
 
   return {
     name: 'local',
+    userId: null,
     get: (path) => request('get', { path }),
     set: (path, value) => request('set', { path, value }),
     update: (path, value) => request('update', { path, value }),
@@ -267,7 +306,10 @@ export function createLocalBackend() {
     serverTime,
     onStatus,
     registerHostPresence,
-    createRoom: (roomCode, room) => request('createRoom', { roomCode, room }),
+    heartbeatHost,
+    closeRoomBeacon,
+    createRoom: (roomCode, hostId, room) =>
+      request('createRoom', { roomCode, hostId, room }),
     joinRoom: (roomCode, playerId, name, card) =>
       request('joinRoom', { roomCode, playerId, name, card }),
     claimRound: (roomCode, playerId, round) =>
@@ -287,9 +329,9 @@ export function createLocalBackend() {
     rejectClaim: (roomCode, key, intervalSec) =>
       request('rejectClaim', { roomCode, claimKey: key, intervalSec }),
     clearClaim: (roomCode, key) => request('clearClaim', { roomCode, claimKey: key }),
-    closeRoom: async (roomCode) => {
+    closeRoom: async (roomCode, hostId = null) => {
       try {
-        return await request('closeRoom', { roomCode });
+        return await request('closeRoom', { roomCode, hostId });
       } finally {
         presenceRoom = null;
       }

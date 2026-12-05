@@ -180,6 +180,28 @@ body.landing-page::before {
   min-height: 52px;
 }
 
+.landing-notice {
+  margin: 1.1rem 0 0;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid rgba(255, 79, 134, 0.35);
+  border-radius: 14px;
+  background: rgba(255, 79, 134, 0.1);
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.landing-room-limit {
+  margin: 1.1rem 0 0;
+  color: rgba(23, 26, 58, 0.6);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.landing-room-limit[data-full="true"] {
+  color: var(--pink);
+}
+
 .landing-footnote {
   display: flex;
   flex-wrap: wrap;

@@ -3,10 +3,10 @@ import { createAnnouncer } from './announcer.js';
 import { getBackend } from './backend/index.js';
 import { getClaimKey } from './backend/claim-key.js';
 import { isEditableTarget, shouldHandleShortcut } from './shortcuts.js';
+import { HOST_GRACE_MS, MAX_PLAYERS, ROOMS_FULL_MESSAGE } from './limits.js';
 import {
   COLUMNS,
   FREE_INDEX,
-  MAX_PLAYERS,
   PATTERN_PRESETS,
   ROUNDS,
   formatBall,
@@ -123,6 +123,7 @@ const state = {
   everConnected: false,
   autoTimer: null,
   countdownTimer: null,
+  heartbeatTimer: null,
   toastTimer: null,
   drawInFlight: false,
   validatingClaim: false,
@@ -130,6 +131,7 @@ const state = {
   joinRenderedFor: null,
   qrToken: 0,
   closing: false,
+  leaving: false,
   fatal: false,
   lastBallNumber: null,
   gameNumber: null,
@@ -151,6 +153,10 @@ function makeId() {
 }
 
 function getHostId() {
+  // Firebase Auth owns the identity there, so the anonymous uid must be the
+  // host id; RTDB rules only let that uid write the room. Local mode has no
+  // auth and keeps the stable per-browser id.
+  if (backend?.userId) return backend.userId;
   try {
     let id = localStorage.getItem(HOST_ID_KEY);
     if (!id) {
@@ -401,6 +407,22 @@ function detachRoomListeners() {
     state.connectionUnsub();
     state.connectionUnsub = null;
   }
+  clearInterval(state.heartbeatTimer);
+  state.heartbeatTimer = null;
+}
+
+function startHostHeartbeat() {
+  clearInterval(state.heartbeatTimer);
+  state.heartbeatTimer = null;
+  if (!state.roomCode || HOST_GRACE_MS <= 0) return;
+
+  const interval = Math.max(1000, Math.floor(HOST_GRACE_MS / 3));
+  state.heartbeatTimer = setInterval(() => {
+    if (!state.roomCode || state.closing || state.fatal) return;
+    void Promise.resolve(
+      backend.heartbeatHost?.(state.roomCode, state.hostId),
+    ).catch(() => {});
+  }, interval);
 }
 
 function updateConnectionPill(connected) {
@@ -451,28 +473,30 @@ async function createRoom() {
       hostDisconnectedAt: null,
     };
 
-    const result = await backend.createRoom(code, initialRoom);
+    const result = await backend.createRoom(code, state.hostId, initialRoom);
     if (result.ok) return code;
+
+    if (result.error === 'rooms_full') {
+      throw new Error(ROOMS_FULL_MESSAGE);
+    }
+    if (result.error !== 'code_taken') {
+      throw new Error('The room could not be created. Please reload and try again.');
+    }
+    // Only a taken code is worth regenerating; anything else is a real failure.
   }
 
-  throw new Error('Could not find an available room code.');
+  throw new Error('Could not find an available room code. Please reload and try again.');
 }
 
 async function openExistingRoom(code) {
   state.hostId = getHostId();
   const room = await backend.get(`rooms/${code}`);
 
-  if (!room) {
-    showFatal('This room was closed or cleaned up. Head back to the lobby to make a new one.');
-    return false;
-  }
-
-  if (room.hostId !== state.hostId) {
-    showFatal('This browser is not the host for that room. Create a fresh room from the lobby.');
-    return false;
-  }
-
-  return true;
+  // A reload fires pagehide, which closes the old room. Reporting "missing"
+  // lets init() open a fresh room instead of stranding the host on an error.
+  if (!room) return 'missing';
+  if (room.hostId !== state.hostId) return 'forbidden';
+  return 'ok';
 }
 
 function subscribeToConnection() {
@@ -494,6 +518,7 @@ function subscribeToConnection() {
           return;
         }
         backend.registerHostPresence(state.roomCode);
+        startHostHeartbeat();
       } catch {
         // The status listener will fire again after a reconnect.
       }
@@ -501,6 +526,7 @@ function subscribeToConnection() {
   });
 
   backend.registerHostPresence(state.roomCode);
+  startHostHeartbeat();
 }
 
 function attachRoom(code) {
@@ -1508,7 +1534,7 @@ async function closeRoom() {
   detachRoomListeners();
 
   try {
-    await backend.closeRoom(state.roomCode);
+    await backend.closeRoom(state.roomCode, state.hostId);
   } catch {
     // Removing locally still lets the host leave cleanly; the server cleans up on disconnect.
   }
@@ -1601,24 +1627,49 @@ async function init() {
     backend = await getBackend();
     const requestedCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
     if (requestedCode.length === 5) {
-      const canAttach = await openExistingRoom(requestedCode);
-      if (!canAttach) return;
-      attachRoom(requestedCode);
-      return;
+      const status = await openExistingRoom(requestedCode);
+      if (status === 'forbidden') {
+        showFatal('This browser is not the host for that room. Create a fresh room from the lobby.');
+        return;
+      }
+      if (status === 'ok') {
+        attachRoom(requestedCode);
+        return;
+      }
+      // The room was just closed by pagehide on a reload; fall through to a
+      // fresh room instead of showing a dead-room error.
     }
 
     const code = await createRoom();
     attachRoom(code);
-  } catch {
+  } catch (error) {
+    if (error?.message === ROOMS_FULL_MESSAGE) {
+      showFatal(ROOMS_FULL_MESSAGE);
+      return;
+    }
     showFatal('The room could not be opened. Check that `npm run dev` is running and reload.');
   }
 }
 
-window.addEventListener('beforeunload', () => {
+function leaveRoomBeacon() {
+  if (!state.roomCode || state.closing || state.leaving) return;
+  state.leaving = true;
   stopTimers();
   detachRoomListeners();
   state.announcer?.destroy();
-});
+
+  if (typeof backend?.closeRoomBeacon === 'function') {
+    backend.closeRoomBeacon(state.roomCode, state.hostId);
+  } else if (typeof backend?.closeRoom === 'function') {
+    // Firebase has no beacon endpoint; removing both nodes is idempotent.
+    // If the browser cancels this request during unload, onDisconnect still
+    // marks the host as gone and the grace-period sweep removes the room.
+    void Promise.resolve(backend.closeRoom(state.roomCode, state.hostId)).catch(() => {});
+  }
+}
+
+window.addEventListener('pagehide', leaveRoomBeacon);
+window.addEventListener('beforeunload', leaveRoomBeacon);
 
 void init();
 
