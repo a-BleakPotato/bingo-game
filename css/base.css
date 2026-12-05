@@ -341,6 +341,49 @@ p {
   white-space: nowrap;
 }
 
+/* Shared 5x5 pattern preview used by the host and player screens. */
+.mini-pattern-label {
+  display: block;
+  margin-bottom: 0.32rem;
+  color: inherit;
+  font-family: var(--display);
+  font-size: 0.55rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.62;
+}
+
+.mini-pattern {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  width: 78px;
+  aspect-ratio: 1;
+  padding: 4px;
+  border: 2px solid var(--ink);
+  border-radius: 9px;
+  background: rgba(255, 253, 248, 0.94);
+}
+
+.mini-pattern-cell {
+  border-radius: 2px;
+  background: rgba(23, 26, 58, 0.1);
+}
+
+.mini-pattern-cell.is-on {
+  background: var(--pink);
+}
+
+.mini-pattern-cell.is-free {
+  outline: 1px dashed rgba(23, 26, 58, 0.45);
+  outline-offset: -1px;
+}
+
+.mini-pattern-cell.is-free.is-on {
+  background: var(--yellow);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

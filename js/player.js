@@ -1,12 +1,19 @@
 import { getBackend } from './backend/index.js';
 import {
+  FREE_INDEX,
   formatBall,
   generateCard,
+  getModeMeta,
   getRoundMeta,
+  getRoundName,
   getWinnersByRound,
+  isSingleRoundMode,
   isValidPlayerName,
+  normalizeMode,
   normalizeName,
+  normalizePattern,
   normalizeRoomCode,
+  numberToLetter,
   validateClaim,
 } from './game-logic.js';
 
@@ -31,7 +38,15 @@ const dom = {
   joinRoomBtn: $('joinRoomBtn'),
   changeRoomBtn: $('changeRoomBtn'),
   gameScreen: $('gameScreen'),
+  playerDrawHeader: $('playerDrawHeader'),
+  drawCurrentBall: $('drawCurrentBall'),
+  drawCurrentLetter: $('drawCurrentLetter'),
+  drawCurrentNumber: $('drawCurrentNumber'),
+  drawHistory: $('drawHistory'),
+  drawWaiting: $('drawWaiting'),
   roundLabel: $('roundLabel'),
+  playerPatternPreview: $('playerPatternPreview'),
+  playerPatternGrid: $('playerPatternGrid'),
   bingoCard: $('bingoCard'),
   playerCardWrap: $('playerCardWrap'),
   cardInstruction: $('cardInstruction'),
@@ -44,6 +59,9 @@ const dom = {
   freezeTitle: $('freezeTitle'),
   freezeMessage: $('freezeMessage'),
   playerSummary: $('playerSummary'),
+  playerFinishPattern: $('playerFinishPattern'),
+  playerFinishPatternGrid: $('playerFinishPatternGrid'),
+  playerWaitingNote: $('playerWaitingNote'),
   closedScreen: $('closedScreen'),
   closedTitle: $('closedTitle'),
   closedMessage: $('closedMessage'),
@@ -74,6 +92,7 @@ const state = {
   cleanupReason: null,
   freezeMode: null,
   lastRoundKey: '',
+  drawHistoryKey: '',
 };
 
 function makeId() {
@@ -129,6 +148,23 @@ function hideFreeze() {
   dom.freezeOverlay.hidden = true;
   dom.playerSummary.hidden = true;
   dom.playerSummary.replaceChildren();
+  dom.playerFinishPattern.hidden = true;
+  dom.playerFinishPatternGrid.replaceChildren();
+  dom.playerWaitingNote.hidden = true;
+}
+
+function renderMiniPattern(container, pattern) {
+  if (!container) return;
+  const selected = new Set(normalizePattern(pattern));
+  container.replaceChildren();
+
+  for (let index = 0; index < 25; index += 1) {
+    const cell = document.createElement('span');
+    cell.className = 'mini-pattern-cell';
+    if (selected.has(index)) cell.classList.add('is-on');
+    if (index === FREE_INDEX) cell.classList.add('is-free');
+    container.append(cell);
+  }
 }
 
 function showCodeScreen({ message = '' } = {}) {
@@ -398,7 +434,7 @@ function handleRoomSnapshot(room) {
 }
 
 const JOIN_ERRORS = {
-  full: 'This room is full — 20 players max.',
+  full: 'This room is full — 50 players max.',
   duplicate: 'That name is already taken in this room. Try a different one.',
   started: 'The host already started the game. Joining is closed.',
   missing: 'This room closed before you could join.',
@@ -519,17 +555,65 @@ function renderCard(card, marks) {
   });
 }
 
+function renderDrawHeader(room) {
+  const drawn = Array.isArray(room.drawn) ? room.drawn : [];
+  const current = room.current;
+  const hasBall = Boolean(current && Number.isInteger(current.number));
+  const letter = hasBall ? current.letter || numberToLetter(current.number) : '';
+
+  dom.drawCurrentBall.classList.toggle('is-empty', !hasBall);
+  dom.drawCurrentBall.removeAttribute('data-letter');
+  dom.drawCurrentLetter.textContent = hasBall ? letter : '–';
+  dom.drawCurrentNumber.textContent = hasBall ? String(current.number) : '--';
+  if (hasBall) dom.drawCurrentBall.dataset.letter = letter;
+
+  const previous = drawn.length > 0 ? drawn.slice(0, -1).slice(-5).reverse() : [];
+  const historyKey = previous.join(',');
+  if (historyKey !== state.drawHistoryKey) {
+    state.drawHistoryKey = historyKey;
+    dom.drawHistory.replaceChildren();
+    previous.forEach((number) => {
+      const ball = document.createElement('span');
+      ball.className = 'draw-history-ball';
+      ball.dataset.letter = numberToLetter(number);
+      ball.setAttribute('aria-label', formatBall(number));
+      const small = document.createElement('small');
+      small.textContent = numberToLetter(number);
+      ball.append(small, document.createTextNode(String(number)));
+      dom.drawHistory.append(ball);
+    });
+  }
+
+  const waiting = !hasBall;
+  dom.drawWaiting.hidden = !waiting;
+  if (waiting) {
+    dom.drawWaiting.textContent =
+      room.status === 'lobby'
+        ? 'Waiting for the host to start…'
+        : 'Waiting for the first draw';
+  }
+
+  // The compact draw header stays above pause and round-winner overlays, but
+  // the final game-over modal covers the whole screen.
+  dom.playerDrawHeader.classList.toggle('is-behind', room.status === 'finished');
+}
+
 function renderRoundLabel(room) {
-  const meta = getRoundMeta(room.round);
-  let text = `Round ${room.round} · ${meta.name}`;
+  const mode = normalizeMode(room.mode);
+  const name = getRoundName(mode, room.round);
+  let text = `Round ${room.round} · ${name}`;
 
   if (room.status === 'lobby') text = 'Lobby · Waiting for host';
-  if (room.status === 'paused') text = `Paused · Round ${room.round} · ${meta.name}`;
-  if (room.status === 'roundOver') text = `BINGO! · Round ${room.round} · ${meta.name}`;
+  if (room.status === 'paused') text = `Paused · ${name}`;
+  if (room.status === 'roundOver') text = `BINGO! · ${name}`;
   if (room.status === 'finished') text = 'Game over · Final scores';
 
   dom.roundLabel.textContent = text;
   dom.roundLabel.dataset.state = room.status;
+
+  const showPattern = mode === 'pattern' && room.status !== 'lobby';
+  dom.playerPatternPreview.hidden = !showPattern;
+  if (showPattern) renderMiniPattern(dom.playerPatternGrid, room.pattern);
 }
 
 function updateBingoButton(room, me) {
@@ -541,6 +625,8 @@ function updateBingoButton(room, me) {
           marks: me.marks,
           drawn: room.drawn,
           round: room.round,
+          mode: room.mode,
+          pattern: room.pattern,
         })
       : { valid: false };
 
@@ -548,6 +634,7 @@ function updateBingoButton(room, me) {
   dom.bingoBtn.disabled = !enabled;
   dom.bingoDock.hidden = !state.joined || room.status === 'finished';
 
+  const mode = normalizeMode(room.mode);
   const meta = getRoundMeta(room.round);
   if (room.status === 'paused') {
     dom.bingoHint.textContent = 'Game paused';
@@ -557,6 +644,10 @@ function updateBingoButton(room, me) {
     dom.bingoHint.textContent = 'Game over';
   } else if (enabled) {
     dom.bingoHint.textContent = 'You’ve got it — call it!';
+  } else if (mode === 'pattern') {
+    dom.bingoHint.textContent = 'Complete the pattern to unlock';
+  } else if (mode === 'blackout') {
+    dom.bingoHint.textContent = 'Blackout the whole card';
   } else if (meta.round === 1) {
     dom.bingoHint.textContent = 'Complete a line to unlock';
   } else if (meta.round === 2) {
@@ -567,16 +658,25 @@ function updateBingoButton(room, me) {
 }
 
 function renderGame(room, me) {
+  renderDrawHeader(room);
   renderRoundLabel(room);
   renderCard(me.card, me.marks);
   renderFreeze(room);
   updateBingoButton(room, me);
 
+  const mode = normalizeMode(room.mode);
+  const modeMeta = getModeMeta(mode);
   const meta = getRoundMeta(room.round);
-  if (room.status === 'paused') {
+  if (room.status === 'lobby') {
+    dom.cardInstruction.textContent = 'Waiting for the host to start…';
+  } else if (room.status === 'paused') {
     dom.cardInstruction.textContent = 'Game paused — your card is safe.';
   } else if (room.status === 'roundOver' || room.status === 'finished') {
     dom.cardInstruction.textContent = 'Round frozen.';
+  } else if (mode === 'pattern') {
+    dom.cardInstruction.textContent = `Pattern mode · ${modeMeta.name}: tap called numbers as they appear.`;
+  } else if (mode === 'blackout') {
+    dom.cardInstruction.textContent = 'Blackout · fill the whole card to win.';
   } else {
     dom.cardInstruction.textContent = `Round ${room.round} · ${meta.name}: tap called numbers as they appear.`;
   }
@@ -601,7 +701,16 @@ function makeSummaryRows(roundWinners) {
   });
 }
 
-function showFreeze({ mode, eyebrow, icon, title, message, summary = null }) {
+function showFreeze({
+  mode,
+  eyebrow,
+  icon,
+  title,
+  message,
+  summary = null,
+  pattern = null,
+  waiting = false,
+}) {
   state.freezeMode = mode;
   dom.freezeOverlay.hidden = false;
   dom.freezeOverlay.dataset.mode = mode;
@@ -618,40 +727,79 @@ function showFreeze({ mode, eyebrow, icon, title, message, summary = null }) {
     dom.playerSummary.hidden = true;
   }
 
+  if (pattern) {
+    renderMiniPattern(dom.playerFinishPatternGrid, pattern);
+    dom.playerFinishPattern.hidden = false;
+  } else {
+    dom.playerFinishPatternGrid.replaceChildren();
+    dom.playerFinishPattern.hidden = true;
+  }
+
+  dom.playerWaitingNote.hidden = !waiting;
+
   dom.bingoBtn.disabled = true;
   dom.playerLive.textContent = title;
 }
 
 function renderFreeze(room) {
+  const mode = normalizeMode(room.mode);
+  const singleRound = isSingleRoundMode(mode);
+  const modeMeta = getModeMeta(mode);
+  const meta = getRoundMeta(room.round);
+  const roundName = getRoundName(mode, room.round);
+
   if (room.status === 'finished') {
+    if (mode === 'classic') {
+      showFreeze({
+        mode: 'finished',
+        eyebrow: 'Final scores',
+        icon: '🏆',
+        title: 'That’s a wrap!',
+        message: 'Three rounds, one unforgettable night. Here’s who took each crown.',
+        summary: room.roundWinners,
+        waiting: true,
+      });
+      return;
+    }
+
+    const finalWinner =
+      room.roundWinners?.[room.round] ??
+      Object.values(room.roundWinners ?? {})[0] ??
+      null;
     showFreeze({
       mode: 'finished',
-      eyebrow: 'Final scores',
+      eyebrow: `${modeMeta.shortName} winner`,
       icon: '🏆',
-      title: 'That’s a wrap!',
-      message: 'Three rounds, one unforgettable night. Here’s who took each crown.',
-      summary: room.roundWinners,
+      title: `${finalWinner?.name ?? 'A player'} won ${modeMeta.name}!`,
+      message:
+        mode === 'pattern'
+          ? 'One pattern, one winner. Here’s the pattern that did it.'
+          : 'The first full-card BINGO ended the game.',
+      pattern: mode === 'pattern' ? room.pattern : null,
+      waiting: true,
     });
     return;
   }
 
   if (room.status === 'roundOver') {
-    const meta = getRoundMeta(room.round);
     const winner = room.roundWinners?.[room.round];
     const claim = room.claim;
     const winnerName = winner?.name || (claim?.round === room.round ? claim?.name : '');
-    const title = winnerName ? `${winnerName} got ${meta.name}!` : 'BINGO!';
+    const title = winnerName ? `${winnerName} got ${roundName}!` : 'BINGO!';
     showFreeze({
       mode: 'roundOver',
-      eyebrow: `${meta.name} winner`,
+      eyebrow: `${roundName} winner`,
       icon: '🎉',
       title,
       message:
-        winnerName
+        winnerName && !singleRound
           ? meta.round === 1
             ? 'One line down. The host will start DOUBLE when the room is ready.'
             : 'Two lines, one winner. BLACKOUT is next.'
-          : 'The host is checking the winning card.',
+          : winnerName
+            ? `${modeMeta.name} is complete. Waiting for the host…`
+            : 'The host is checking the winning card.',
+      waiting: Boolean(winnerName),
     });
     return;
   }
@@ -718,6 +866,8 @@ async function callBingo() {
     marks: me.marks,
     drawn: room.drawn,
     round: room.round,
+    mode: room.mode,
+    pattern: room.pattern,
   });
 
   if (!validation.valid) {

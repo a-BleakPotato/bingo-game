@@ -4,7 +4,15 @@ import { once } from 'node:events';
 
 import { WebSocket } from 'ws';
 
-import { LINES, generateCard } from '../js/game-logic.js';
+import {
+  FREE_INDEX,
+  LINES,
+  MAX_PLAYERS,
+  PATTERN_PRESETS,
+  generateCard,
+  normalizePattern,
+} from '../js/game-logic.js';
+import { getClaimKey } from '../js/backend/claim-key.js';
 import { createGameServer } from '../server/index.js';
 import { createStore } from '../server/store.js';
 
@@ -41,6 +49,23 @@ function marksForLine(card, lineIndex = 0) {
   );
 }
 
+function marksForNumbers(numbers) {
+  return Object.fromEntries(numbers.map((number) => [number, true]));
+}
+
+function liveRoom(overrides = {}) {
+  return {
+    ...lobbyRoom(),
+    status: 'playing',
+    mode: 'classic',
+    pattern: [],
+    gameNumber: 1,
+    drawMode: 'auto',
+    autoRunning: false,
+    ...overrides,
+  };
+}
+
 function addClaimReadyRoom(store, code) {
   const room = {
     ...lobbyRoom(),
@@ -73,14 +98,14 @@ function addClaimReadyRoom(store, code) {
   return { aliceCard, bobCard };
 }
 
-test('local joinRoom enforces lobby-only, the 20-player cap, and unique names', () => {
+test(`local joinRoom enforces lobby-only, the ${MAX_PLAYERS}-player cap, and unique names`, () => {
   const store = createStore();
-  store.createRoom('CAP20', lobbyRoom());
+  store.createRoom('CAP50', lobbyRoom());
 
-  const names = Array.from({ length: 20 }, (_, index) => `Player${index + 1}`);
+  const names = Array.from({ length: MAX_PLAYERS }, (_, index) => `Player${index + 1}`);
   names.forEach((name, index) => {
     const result = store.joinRoom(
-      'CAP20',
+      'CAP50',
       `player-${index}`,
       name,
       generateCard(seededRng(1000 + index)),
@@ -88,13 +113,13 @@ test('local joinRoom enforces lobby-only, the 20-player cap, and unique names', 
     assert.equal(result.ok, true, `player ${index + 1} should join`);
   });
 
-  assert.equal(store.read('rooms/CAP20/playerCount'), 20);
+  assert.equal(store.read('rooms/CAP50/playerCount'), MAX_PLAYERS);
 
   const overflow = store.joinRoom(
-    'CAP20',
-    'player-21',
-    'Player21',
-    generateCard(seededRng(21)),
+    'CAP50',
+    `player-${MAX_PLAYERS + 1}`,
+    `Player${MAX_PLAYERS + 1}`,
+    generateCard(seededRng(MAX_PLAYERS + 1)),
   );
   assert.deepEqual(overflow, { ok: false, error: 'full' });
 
@@ -274,4 +299,290 @@ test('the store automatically deletes an abandoned room and notifies subscribers
 
   assert.equal(store.read('rooms/AUTO1'), null);
   assert.equal(latest, null);
+});
+
+test('local startGame stores the chosen mode and pattern', () => {
+  const store = createStore();
+  store.createRoom('MODE1', lobbyRoom());
+  store.createRoom('MODE2', lobbyRoom());
+
+  const invalid = store.startGame('MODE1', 'pattern', [FREE_INDEX]);
+  assert.deepEqual(invalid, { ok: false, error: 'pattern' });
+  assert.equal(store.read('rooms/MODE1/status'), 'lobby');
+
+  const started = store.startGame('MODE1', 'pattern', [24, 0, 20, 4, 4]);
+  assert.equal(started.ok, true);
+  assert.equal(store.read('rooms/MODE1/status'), 'playing');
+  assert.equal(store.read('rooms/MODE1/mode'), 'pattern');
+  assert.deepEqual(store.read('rooms/MODE1/pattern'), [0, 4, 20, 24]);
+
+  const blackout = store.startGame('MODE2', 'blackout', [0, 4]);
+  assert.equal(blackout.ok, true);
+  assert.equal(store.read('rooms/MODE2/mode'), 'blackout');
+  assert.equal(store.read('rooms/MODE2/pattern'), null);
+});
+
+test('local draw mode controls the auto-draw timer', () => {
+  let clock = 1_000;
+  const store = createStore({ now: () => clock });
+  store.createRoom('DRAW1', liveRoom({ drawMode: 'manual', drawn: [] }));
+
+  const notAuto = store.startAutoDraw('DRAW1', 7, 12);
+  assert.deepEqual(notAuto, { ok: false, error: 'not-auto' });
+
+  store.setDrawMode('DRAW1', 'auto');
+  assert.equal(store.read('rooms/DRAW1/drawMode'), 'auto');
+
+  clock = 2_000;
+  const started = store.startAutoDraw('DRAW1', 7, 12);
+  assert.equal(started.ok, true);
+  assert.deepEqual(store.read('rooms/DRAW1/drawn'), [7]);
+  assert.equal(store.read('rooms/DRAW1/autoRunning'), true);
+  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), 2_000 + 12_000);
+
+  clock = 3_000;
+  const next = store.drawBall('DRAW1', 8, 12);
+  assert.equal(next.ok, true);
+  assert.deepEqual(store.read('rooms/DRAW1/drawn'), [7, 8]);
+  assert.equal(store.read('rooms/DRAW1/autoRunning'), true);
+  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), 3_000 + 12_000);
+
+  store.setDrawMode('DRAW1', 'manual');
+  assert.equal(store.read('rooms/DRAW1/drawMode'), 'manual');
+  assert.equal(store.read('rooms/DRAW1/autoRunning'), false);
+  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), null);
+
+  clock = 4_000;
+  const manual = store.drawBall('DRAW1', 9, 12);
+  assert.equal(manual.ok, true);
+  assert.deepEqual(store.read('rooms/DRAW1/drawn'), [7, 8, 9]);
+  assert.equal(store.read('rooms/DRAW1/autoRunning'), false);
+  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), null);
+});
+
+test('local startNextRound waits in manual mode and draws in auto mode', () => {
+  let clock = 5_000;
+  const store = createStore({ now: () => clock });
+  const base = {
+    status: 'roundOver',
+    round: 1,
+    drawn: [5],
+    current: { letter: 'B', number: 5 },
+    roundWinners: { 1: { playerId: 'ana', name: 'Ana', round: 1, claimedAt: 1 } },
+  };
+
+  store.createRoom('NEXTM', liveRoom({ ...base, drawMode: 'manual' }));
+  const manual = store.startNextRound('NEXTM', 11, 12);
+  assert.deepEqual(manual, { ok: true, round: 2 });
+  assert.equal(store.read('rooms/NEXTM/status'), 'playing');
+  assert.equal(store.read('rooms/NEXTM/round'), 2);
+  assert.deepEqual(store.read('rooms/NEXTM/drawn'), [5]);
+  assert.deepEqual(store.read('rooms/NEXTM/current'), { letter: 'B', number: 5 });
+  assert.equal(store.read('rooms/NEXTM/autoRunning'), false);
+  assert.equal(store.read('rooms/NEXTM/timer/nextDrawAt'), null);
+
+  store.createRoom('NEXTA', liveRoom({ ...base, drawMode: 'auto' }));
+  clock = 6_000;
+  const auto = store.startNextRound('NEXTA', 11, 12);
+  assert.deepEqual(auto, { ok: true, round: 2 });
+  assert.deepEqual(store.read('rooms/NEXTA/drawn'), [5, 11]);
+  assert.deepEqual(store.read('rooms/NEXTA/current'), { letter: 'B', number: 11 });
+  assert.equal(store.read('rooms/NEXTA/autoRunning'), true);
+  assert.equal(store.read('rooms/NEXTA/timer/nextDrawAt'), 6_000 + 12_000);
+});
+
+test('local startNextRound rejects single-round modes', () => {
+  const store = createStore();
+  const base = {
+    status: 'roundOver',
+    round: 1,
+    roundWinners: { 1: { playerId: 'ana', name: 'Ana', round: 1, claimedAt: 1 } },
+  };
+
+  store.createRoom('ONEB', liveRoom({ ...base, mode: 'blackout', pattern: null }));
+  assert.deepEqual(store.startNextRound('ONEB', 11, 12), { ok: false, error: 'not-ready' });
+  assert.equal(store.read('rooms/ONEB/status'), 'roundOver');
+  assert.equal(store.read('rooms/ONEB/round'), 1);
+
+  store.createRoom('ONEP', liveRoom({ ...base, mode: 'pattern', pattern: [0, 4] }));
+  assert.deepEqual(store.startNextRound('ONEP', 11, 12), { ok: false, error: 'not-ready' });
+  assert.equal(store.read('rooms/ONEP/round'), 1);
+});
+
+test('local claimRound honors pattern mode and finishes the game', () => {
+  const store = createStore();
+  const corners = PATTERN_PRESETS.find((preset) => preset.id === 'corners').cells;
+
+  const card = generateCard(seededRng(61));
+  const numbers = corners.map((index) => card[index]).filter(Boolean);
+  store.createRoom(
+    'PAT1',
+    liveRoom({
+      mode: 'pattern',
+      pattern: normalizePattern(corners),
+      autoRunning: true,
+      drawn: numbers,
+    }),
+  );
+  store.merge('rooms/PAT1', {
+    playerCount: 1,
+    'players/pat': { name: 'Pat', joinedAt: 2, card, marks: marksForNumbers(numbers) },
+  });
+
+  const claim = store.claimRound('PAT1', 'pat', 1);
+  assert.equal(claim.ok, true);
+  assert.equal(claim.claim.wasAutoRunning, true);
+  assert.equal(store.read('rooms/PAT1/status'), 'roundOver');
+  assert.equal(store.read('rooms/PAT1/autoRunning'), false);
+
+  const finalized = store.finalizeClaim('PAT1', getClaimKey(claim.claim));
+  assert.equal(finalized.ok, true);
+  assert.equal(finalized.winner.name, 'Pat');
+  assert.equal(store.read('rooms/PAT1/status'), 'finished');
+  assert.equal(store.read('rooms/PAT1/autoRunning'), false);
+  assert.equal(store.read('rooms/PAT1/roundWinners/1/name'), 'Pat');
+
+  // A near-miss pattern is rejected even when every marked cell was drawn.
+  const card2 = generateCard(seededRng(62));
+  const numbers2 = corners.map((index) => card2[index]).filter(Boolean);
+  store.createRoom(
+    'PAT2',
+    liveRoom({ mode: 'pattern', pattern: normalizePattern(corners), drawn: numbers2 }),
+  );
+  store.merge('rooms/PAT2', {
+    playerCount: 1,
+    'players/pat': {
+      name: 'Pat',
+      joinedAt: 2,
+      card: card2,
+      marks: marksForNumbers(numbers2.slice(0, 3)),
+    },
+  });
+
+  const rejected = store.claimRound('PAT2', 'pat', 1);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /pattern/);
+  assert.equal(store.read('rooms/PAT2/status'), 'playing');
+});
+
+test('local claimRound requires a full card in blackout-only mode', () => {
+  const store = createStore();
+  const card = generateCard(seededRng(63));
+  const allNumbers = card.filter((number) => number !== 0);
+
+  store.createRoom(
+    'BLK1',
+    liveRoom({ mode: 'blackout', pattern: null, drawn: allNumbers }),
+  );
+  store.merge('rooms/BLK1', {
+    playerCount: 1,
+    'players/bea': { name: 'Bea', joinedAt: 2, card, marks: marksForLine(card, 0) },
+  });
+
+  const partial = store.claimRound('BLK1', 'bea', 1);
+  assert.equal(partial.ok, false);
+  assert.match(partial.error, /BLACKOUT/);
+  assert.equal(store.read('rooms/BLK1/status'), 'playing');
+
+  store.merge('rooms/BLK1', { 'players/bea/marks': marksForNumbers(allNumbers) });
+  const full = store.claimRound('BLK1', 'bea', 1);
+  assert.equal(full.ok, true);
+  const finalized = store.finalizeClaim('BLK1', getClaimKey(full.claim));
+  assert.equal(finalized.ok, true);
+  assert.equal(store.read('rooms/BLK1/status'), 'finished');
+});
+
+test('local rejectClaim restores auto-draw while finalize stops it for good', () => {
+  let clock = 8_000;
+  const store = createStore({ now: () => clock });
+  const card = generateCard(seededRng(64));
+  const lineNumbers = LINES[0].map((index) => card[index]).filter(Boolean);
+
+  store.createRoom('AUTO3', liveRoom({ drawMode: 'auto', autoRunning: true, drawn: lineNumbers }));
+  store.merge('rooms/AUTO3', {
+    playerCount: 1,
+    'players/ana': { name: 'Ana', joinedAt: 2, card, marks: marksForLine(card, 0) },
+  });
+
+  clock = 9_000;
+  const claim = store.claimRound('AUTO3', 'ana', 1);
+  assert.equal(claim.ok, true);
+  assert.equal(claim.claim.wasAutoRunning, true);
+  assert.equal(store.read('rooms/AUTO3/autoRunning'), false);
+
+  const rejected = store.rejectClaim('AUTO3', getClaimKey(claim.claim), 12);
+  assert.equal(rejected.ok, true);
+  assert.equal(store.read('rooms/AUTO3/status'), 'playing');
+  assert.equal(store.read('rooms/AUTO3/claim'), null);
+  assert.equal(store.read('rooms/AUTO3/autoRunning'), true);
+  assert.equal(store.read('rooms/AUTO3/timer/nextDrawAt'), 9_000 + 12_000);
+
+  const again = store.claimRound('AUTO3', 'ana', 1);
+  assert.equal(again.ok, true);
+  const finalized = store.finalizeClaim('AUTO3', getClaimKey(again.claim));
+  assert.equal(finalized.ok, true);
+  assert.equal(store.read('rooms/AUTO3/status'), 'roundOver');
+  assert.equal(store.read('rooms/AUTO3/autoRunning'), false);
+  assert.equal(store.read('rooms/AUTO3/timer/nextDrawAt'), null);
+});
+
+test('a restart-shaped update resets a game but keeps players, mode, and pattern', () => {
+  const store = createStore();
+  const oldCard = generateCard(seededRng(71));
+  const newCard = generateCard(seededRng(72));
+
+  store.createRoom(
+    'AGAIN',
+    liveRoom({
+      status: 'finished',
+      mode: 'pattern',
+      pattern: [0, 4, 20, 24],
+      gameNumber: 1,
+      drawn: [5, 17],
+      current: { letter: 'B', number: 5 },
+      roundWinners: { 1: { playerId: 'ana', name: 'Ana', round: 1, claimedAt: 1 } },
+    }),
+  );
+  store.merge('rooms/AGAIN', {
+    playerCount: 1,
+    'players/ana': { name: 'Ana', joinedAt: 2, card: oldCard, marks: { [oldCard[0]]: true } },
+  });
+
+  store.merge('rooms/AGAIN', {
+    gameNumber: 2,
+    status: 'lobby',
+    round: 1,
+    drawn: null,
+    current: null,
+    claim: null,
+    roundWinners: null,
+    autoRunning: false,
+    'timer/nextDrawAt': null,
+    'timer/pausedRemainingMs': 0,
+    'players/ana/card': newCard,
+    'players/ana/marks': null,
+  });
+
+  const room = store.read('rooms/AGAIN');
+  assert.equal(room.gameNumber, 2);
+  assert.equal(room.status, 'lobby');
+  assert.equal(room.round, 1);
+  assert.equal(room.drawn, null);
+  assert.equal(room.current, null);
+  assert.equal(room.claim, null);
+  assert.equal(room.roundWinners, null);
+  assert.equal(room.autoRunning, false);
+  assert.equal(room.mode, 'pattern');
+  assert.deepEqual(room.pattern, [0, 4, 20, 24]);
+  assert.equal(room.playerCount, 1);
+  assert.equal(room.players.ana.name, 'Ana');
+  assert.deepEqual(room.players.ana.card, newCard);
+  assert.equal(room.players.ana.marks, null);
+
+  const joined = store.joinRoom('AGAIN', 'bea', 'Bea', generateCard(seededRng(73)));
+  assert.equal(joined.ok, true);
+  assert.equal(store.read('rooms/AGAIN/playerCount'), 2);
+
+  const duplicate = store.joinRoom('AGAIN', 'bea2', 'ana', generateCard(seededRng(74)));
+  assert.deepEqual(duplicate, { ok: false, error: 'duplicate' });
 });

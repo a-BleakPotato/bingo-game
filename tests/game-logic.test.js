@@ -2,24 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  DEFAULT_MODE,
   FREE_INDEX,
+  GAME_MODES,
   LINES,
+  MODE_META,
   MAX_PLAYERS,
+  PATTERN_PRESETS,
   ROUNDS,
+  checkWin,
   countCompletedLines,
   formatBall,
   generateCard,
   generateRoomCode,
   getCompletedLines,
+  getModeMeta,
   getPlayerInitial,
   getRoundMeta,
+  getRoundName,
   getWinnersByRound,
   isBlackout,
+  isGameComplete,
   isMarked,
+  isSingleRoundMode,
   isValidCard,
+  isValidPattern,
   isValidPlayerName,
   namesMatch,
+  normalizeMode,
   normalizeName,
+  normalizePattern,
   normalizeRoomCode,
   numberToLetter,
   satisfiesRound,
@@ -47,7 +59,7 @@ function marksForLine(card, lineIndex, count = 5) {
 }
 
 test('constants describe a standard 75-ball game', () => {
-  assert.equal(MAX_PLAYERS, 20);
+  assert.equal(MAX_PLAYERS, 50);
   assert.equal(LINES.length, 12);
   assert.equal(ROUNDS.length, 3);
   assert.deepEqual(
@@ -252,4 +264,179 @@ test('validateClaim requires marks when the pattern is otherwise empty', () => {
   });
   assert.equal(result.valid, false);
   assert.match(result.reason, /No marks/);
+});
+
+test('game modes expose metadata and normalize unknown values', () => {
+  assert.deepEqual([...GAME_MODES], ['classic', 'blackout', 'pattern']);
+  assert.equal(DEFAULT_MODE, 'classic');
+  assert.equal(normalizeMode('pattern'), 'pattern');
+  assert.equal(normalizeMode('blackout'), 'blackout');
+  assert.equal(normalizeMode('nope'), 'classic');
+  assert.equal(normalizeMode(undefined), 'classic');
+  assert.equal(normalizeMode(null), 'classic');
+
+  assert.equal(Object.keys(MODE_META).length, 3);
+  assert.equal(getModeMeta('classic').rounds, 3);
+  assert.equal(getModeMeta('blackout').name, 'Blackout only');
+  assert.equal(getModeMeta('pattern').name, 'Pattern');
+  assert.equal(getModeMeta('bogus').id, 'classic');
+});
+
+test('single-round modes finish after one round and get mode-aware labels', () => {
+  assert.equal(isSingleRoundMode('classic'), false);
+  assert.equal(isSingleRoundMode('blackout'), true);
+  assert.equal(isSingleRoundMode('pattern'), true);
+  assert.equal(isSingleRoundMode('bogus'), false);
+
+  assert.equal(getRoundName('classic', 1), 'LINE');
+  assert.equal(getRoundName('classic', 2), 'DOUBLE');
+  assert.equal(getRoundName('classic', 3), 'BLACKOUT');
+  assert.equal(getRoundName('blackout', 2), 'BLACKOUT');
+  assert.equal(getRoundName('pattern', 1), 'PATTERN');
+
+  assert.equal(isGameComplete({ mode: 'classic', round: 1 }), false);
+  assert.equal(isGameComplete({ mode: 'classic', round: 2 }), false);
+  assert.equal(isGameComplete({ mode: 'classic', round: 3 }), true);
+  assert.equal(isGameComplete({ mode: 'blackout', round: 1 }), true);
+  assert.equal(isGameComplete({ mode: 'pattern', round: 1 }), true);
+});
+
+test('patterns normalize to unique sorted valid cells', () => {
+  assert.deepEqual(normalizePattern([4, '0', 0, 99, -1, 1.5, 12]), [0, 4, 12]);
+  assert.deepEqual(normalizePattern([24, 5, 5]), [5, 24]);
+  assert.deepEqual(normalizePattern(null), []);
+  assert.deepEqual(normalizePattern('nope'), []);
+
+  assert.equal(isValidPattern([]), false);
+  assert.equal(isValidPattern([FREE_INDEX]), false);
+  assert.equal(isValidPattern([FREE_INDEX, 99]), false);
+  assert.equal(isValidPattern([0]), true);
+  assert.equal(isValidPattern([FREE_INDEX, 5]), true);
+});
+
+test('host pattern presets match the documented cells', () => {
+  const expected = {
+    corners: [0, 4, 20, 24],
+    x: [0, 4, 6, 8, 12, 16, 18, 20, 24],
+    plus: [2, 7, 10, 11, 12, 13, 14, 17, 22],
+    frame: [0, 1, 2, 3, 4, 5, 9, 10, 14, 15, 19, 20, 21, 22, 23, 24],
+    t: [0, 1, 2, 3, 4, 7, 12, 17, 22],
+    l: [0, 5, 10, 15, 20, 21, 22, 23, 24],
+  };
+
+  assert.deepEqual(
+    PATTERN_PRESETS.map((preset) => preset.id),
+    ['corners', 'x', 'plus', 'frame', 't', 'l'],
+  );
+
+  PATTERN_PRESETS.forEach((preset) => {
+    assert.deepEqual([...preset.cells], expected[preset.id], preset.name);
+    assert.equal(isValidPattern(preset.cells), true, `${preset.name} should be playable`);
+  });
+});
+
+test('checkWin applies the classic round sequence', () => {
+  const card = generateCard(seededRng(41));
+  const oneLine = marksForLine(card, 0);
+  const allMarks = marksFor(card.filter((number) => number !== 0));
+
+  assert.equal(checkWin({ mode: 'classic', round: 1, card, marks: oneLine }), true);
+  assert.equal(checkWin({ mode: 'classic', round: 2, card, marks: oneLine }), false);
+  assert.equal(checkWin({ mode: 'classic', round: 3, card, marks: oneLine }), false);
+  assert.equal(checkWin({ mode: 'classic', round: 3, card, marks: allMarks }), true);
+
+  // Classic is the default when no mode is supplied.
+  assert.equal(checkWin({ round: 1, card, marks: oneLine }), true);
+  assert.equal(checkWin({ round: 3, card, marks: oneLine }), false);
+});
+
+test('checkWin needs a full card for blackout regardless of round', () => {
+  const card = generateCard(seededRng(42));
+  const oneLine = marksForLine(card, 1);
+  const allMarks = marksFor(card.filter((number) => number !== 0));
+
+  assert.equal(checkWin({ mode: 'blackout', round: 1, card, marks: oneLine }), false);
+  assert.equal(checkWin({ mode: 'blackout', round: 9, card, marks: allMarks }), true);
+});
+
+test('checkWin needs every pattern cell and counts the free center', () => {
+  const card = generateCard(seededRng(43));
+  const corners = PATTERN_PRESETS.find((preset) => preset.id === 'corners').cells;
+  const cornerNumbers = corners.map((index) => card[index]).filter(Boolean);
+  const cornerMarks = marksFor(cornerNumbers);
+
+  assert.equal(checkWin({ mode: 'pattern', pattern: corners, card, marks: cornerMarks }), true);
+  assert.equal(
+    checkWin({ mode: 'pattern', pattern: [0, 4, 20, 23], card, marks: cornerMarks }),
+    false,
+  );
+
+  // Extra marks are allowed as long as the pattern is complete.
+  const extraMarks = { ...cornerMarks, ...marksForLine(card, 0) };
+  assert.equal(checkWin({ mode: 'pattern', pattern: corners, card, marks: extraMarks }), true);
+
+  // The free center counts when a pattern includes index 12.
+  const xPattern = [0, 4, 6, 8, 12, 16, 18, 20, 24];
+  const xMarks = marksFor(
+    xPattern.filter((index) => index !== FREE_INDEX).map((index) => card[index]),
+  );
+  assert.equal(checkWin({ mode: 'pattern', pattern: xPattern, card, marks: xMarks }), true);
+
+  // A center-only pattern has no playable cell and can never win.
+  assert.equal(checkWin({ mode: 'pattern', pattern: [FREE_INDEX], card, marks: {} }), false);
+  assert.equal(checkWin({ mode: 'pattern', pattern: [], card, marks: {} }), false);
+});
+
+test('validateClaim uses mode and pattern for pattern wins', () => {
+  const card = generateCard(seededRng(44));
+  const corners = PATTERN_PRESETS.find((preset) => preset.id === 'corners').cells;
+  const numbers = corners.map((index) => card[index]).filter(Boolean);
+  const drawn = [...numbers, 1, 2, 3];
+
+  const complete = validateClaim({
+    card,
+    marks: marksFor(numbers),
+    drawn,
+    round: 1,
+    mode: 'pattern',
+    pattern: corners,
+  });
+  assert.equal(complete.valid, true);
+  assert.equal(complete.reason, null);
+
+  const incomplete = validateClaim({
+    card,
+    marks: marksFor(numbers.slice(0, 3)),
+    drawn,
+    round: 1,
+    mode: 'pattern',
+    pattern: corners,
+  });
+  assert.equal(incomplete.valid, false);
+  assert.match(incomplete.reason, /pattern/);
+});
+
+test('validateClaim uses mode for blackout-only wins', () => {
+  const card = generateCard(seededRng(45));
+  const allNumbers = card.filter((number) => number !== 0);
+  const oneLine = marksForLine(card, 0);
+
+  const partial = validateClaim({
+    card,
+    marks: oneLine,
+    drawn: allNumbers,
+    round: 1,
+    mode: 'blackout',
+  });
+  assert.equal(partial.valid, false);
+  assert.match(partial.reason, /BLACKOUT/);
+
+  const full = validateClaim({
+    card,
+    marks: marksFor(allNumbers),
+    drawn: allNumbers,
+    round: 1,
+    mode: 'blackout',
+  });
+  assert.equal(full.valid, true);
 });

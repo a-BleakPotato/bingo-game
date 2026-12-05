@@ -88,8 +88,24 @@
         </section>
 
         <section class="game-screen" id="gameScreen" hidden>
+          <div class="player-draw-header" id="playerDrawHeader" aria-live="polite">
+            <div class="draw-current" id="drawCurrentBall">
+              <span class="draw-current-letter" id="drawCurrentLetter">–</span>
+              <span class="draw-current-number" id="drawCurrentNumber">--</span>
+            </div>
+            <div class="draw-recent">
+              <span class="draw-recent-label">Previous calls</span>
+              <div class="draw-recent-balls" id="drawHistory"></div>
+              <p class="draw-waiting" id="drawWaiting">Waiting for the first draw</p>
+            </div>
+          </div>
+
           <div class="player-round-row">
             <span class="player-round-label" id="roundLabel">Waiting room</span>
+            <div class="player-pattern-preview" id="playerPatternPreview" hidden>
+              <span class="mini-pattern-label">Pattern</span>
+              <div class="mini-pattern" id="playerPatternGrid" aria-label="Winning pattern preview"></div>
+            </div>
           </div>
 
           <div class="card-stage" id="cardStage">
@@ -137,6 +153,11 @@
         <h2 class="freeze-title" id="freezeTitle">Game paused</h2>
         <p class="freeze-message" id="freezeMessage">Your card is safely frozen. The host will bring it back.</p>
         <div class="summary-list" id="playerSummary" hidden></div>
+        <div class="overlay-pattern-preview" id="playerFinishPattern" hidden>
+          <span class="mini-pattern-label">Winning pattern</span>
+          <div class="mini-pattern" id="playerFinishPatternGrid" aria-label="Winning pattern preview"></div>
+        </div>
+        <p class="freeze-waiting" id="playerWaitingNote" hidden>Waiting for the host…</p>
       </section>
     </div>
 

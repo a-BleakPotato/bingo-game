@@ -15,9 +15,13 @@ import {
 import {
   MAX_PLAYERS,
   ROUNDS,
+  isGameComplete,
   isValidCard,
+  isValidPattern,
   namesMatch,
+  normalizeMode,
   normalizeName,
+  normalizePattern,
   numberToLetter,
   validateClaim,
 } from '../game-logic.js';
@@ -26,6 +30,10 @@ import { getClaimKey } from './claim-key.js';
 
 const HOST_TIMEOUT_MS = 45_000;
 const ALL_NUMBERS = 75;
+
+function clampInterval(value) {
+  return Math.min(15, Math.max(10, Math.round(Number(value) || 12)));
+}
 
 /**
  * Firebase Realtime Database backend. Loaded only when VITE_BACKEND=firebase.
@@ -149,6 +157,8 @@ export function createFirebaseBackend() {
           marks: player.marks,
           drawn: current.drawn,
           round: current.round,
+          mode: current.mode,
+          pattern: current.pattern,
         });
         if (!validation.valid) {
           failure = validation.reason || 'invalid';
@@ -162,8 +172,10 @@ export function createFirebaseBackend() {
             name: normalizeName(player.name),
             round: Number(current.round),
             claimedAt: serverNow(),
+            wasAutoRunning: current.autoRunning === true,
           },
           status: 'roundOver',
+          autoRunning: false,
           timer: {
             ...(current.timer ?? {}),
             nextDrawAt: null,
@@ -219,16 +231,21 @@ export function createFirebaseBackend() {
           return;
         }
 
+        const seconds = clampInterval(intervalSec);
         const nextDrawn = [...drawn, number];
+        const autoRunning =
+          current.drawMode === 'auto' &&
+          current.autoRunning === true &&
+          nextDrawn.length < ALL_NUMBERS;
         return {
           ...current,
           drawn: nextDrawn,
           current: { letter: numberToLetter(number), number },
+          autoRunning,
           timer: {
             ...(current.timer ?? {}),
-            intervalSec,
-            nextDrawAt:
-              nextDrawn.length >= ALL_NUMBERS ? null : serverNow() + intervalSec * 1000,
+            intervalSec: seconds,
+            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
             pausedRemainingMs: 0,
           },
         };
@@ -240,7 +257,90 @@ export function createFirebaseBackend() {
     return { ok: false, error: failure ?? 'failed' };
   }
 
-  async function startGame(roomCode) {
+  async function startAutoDraw(roomCode, number, intervalSec) {
+    let failure = null;
+    const result = await runTransaction(
+      roomRef(roomCode),
+      (current) => {
+        if (!current) {
+          failure = 'missing';
+          return;
+        }
+        if (current.status !== 'playing') {
+          failure = 'not-playing';
+          return;
+        }
+        if (current.drawMode !== 'auto') {
+          failure = 'not-auto';
+          return;
+        }
+        if (current.claim) {
+          failure = 'claimed';
+          return;
+        }
+        if (!Number.isInteger(number) || number < 1 || number > ALL_NUMBERS) {
+          failure = 'number';
+          return;
+        }
+
+        const drawn = Array.isArray(current.drawn) ? current.drawn : [];
+        if (drawn.includes(number)) {
+          failure = 'drawn';
+          return;
+        }
+
+        const seconds = clampInterval(intervalSec);
+        const nextDrawn = [...drawn, number];
+        const autoRunning = nextDrawn.length < ALL_NUMBERS;
+        return {
+          ...current,
+          drawn: nextDrawn,
+          current: { letter: numberToLetter(number), number },
+          autoRunning,
+          timer: {
+            ...(current.timer ?? {}),
+            intervalSec: seconds,
+            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
+            pausedRemainingMs: 0,
+          },
+        };
+      },
+      { applyLocally: false },
+    );
+
+    if (result.committed) return { ok: true };
+    return { ok: false, error: failure ?? 'failed' };
+  }
+
+  async function setDrawMode(roomCode, drawMode) {
+    let failure = null;
+    const mode = drawMode === 'manual' ? 'manual' : 'auto';
+    const result = await runTransaction(
+      roomRef(roomCode),
+      (current) => {
+        if (!current) {
+          failure = 'missing';
+          return;
+        }
+        return {
+          ...current,
+          drawMode: mode,
+          autoRunning: false,
+          timer: {
+            ...(current.timer ?? {}),
+            nextDrawAt: null,
+            pausedRemainingMs: 0,
+          },
+        };
+      },
+      { applyLocally: false },
+    );
+
+    if (result.committed) return { ok: true, drawMode: mode };
+    return { ok: false, error: failure ?? 'failed' };
+  }
+
+  async function startGame(roomCode, mode, pattern) {
     let failure = null;
     const result = await runTransaction(
       roomRef(roomCode),
@@ -254,11 +354,21 @@ export function createFirebaseBackend() {
           return;
         }
 
+        const normalizedMode = normalizeMode(mode);
+        const normalizedPattern = normalizePattern(pattern);
+        if (normalizedMode === 'pattern' && !isValidPattern(normalizedPattern)) {
+          failure = 'pattern';
+          return;
+        }
+
         return {
           ...current,
           status: 'playing',
           round: 1,
+          mode: normalizedMode,
+          pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
           claim: null,
+          autoRunning: false,
           timer: {
             ...(current.timer ?? {}),
             nextDrawAt: null,
@@ -273,7 +383,7 @@ export function createFirebaseBackend() {
     return { ok: false, error: failure ?? 'failed' };
   }
 
-  async function startNextRound(roomCode) {
+  async function startNextRound(roomCode, number, intervalSec) {
     let failure = null;
     let nextRound = null;
     const result = await runTransaction(
@@ -281,6 +391,10 @@ export function createFirebaseBackend() {
       (current) => {
         if (!current) {
           failure = 'missing';
+          return;
+        }
+        if (normalizeMode(current.mode) !== 'classic') {
+          failure = 'not-ready';
           return;
         }
         if (current.status !== 'roundOver' || Number(current.round) >= ROUNDS.length) {
@@ -292,23 +406,38 @@ export function createFirebaseBackend() {
           return;
         }
 
-        const intervalSec = Number(current.timer?.intervalSec) || 12;
-        const drawn = new Set(Array.isArray(current.drawn) ? current.drawn : []);
-        const hasBallsLeft = Array.from({ length: ALL_NUMBERS }, (_, i) => i + 1).some(
-          (number) => !drawn.has(number),
-        );
+        const seconds = clampInterval(intervalSec ?? current.timer?.intervalSec);
+        const drawn = Array.isArray(current.drawn) ? current.drawn : [];
+        const isAuto = current.drawMode === 'auto';
+        let nextDrawn = drawn;
+        let currentBall = current.current ?? null;
 
+        if (
+          isAuto &&
+          Number.isInteger(number) &&
+          number >= 1 &&
+          number <= ALL_NUMBERS &&
+          !drawn.includes(number)
+        ) {
+          nextDrawn = [...drawn, number];
+          currentBall = { letter: numberToLetter(number), number };
+        }
+
+        const autoRunning = isAuto && nextDrawn.length < ALL_NUMBERS;
         nextRound = Number(current.round) + 1;
         return {
           ...current,
+          drawn: nextDrawn,
+          current: currentBall,
           round: nextRound,
           status: 'playing',
           claim: null,
+          autoRunning,
           timer: {
             ...(current.timer ?? {}),
-            intervalSec,
+            intervalSec: seconds,
             pausedRemainingMs: 0,
-            nextDrawAt: hasBallsLeft ? serverNow() + intervalSec * 1000 : null,
+            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
           },
         };
       },
@@ -335,9 +464,10 @@ export function createFirebaseBackend() {
             failure = 'not-playing';
             return;
           }
+          const autoRunning = current.drawMode === 'auto' && current.autoRunning === true;
           const nextDrawAt = Number(current.timer?.nextDrawAt);
           const remaining =
-            Number.isFinite(nextDrawAt) && nextDrawAt > 0
+            autoRunning && Number.isFinite(nextDrawAt) && nextDrawAt > 0
               ? Math.max(1, nextDrawAt - serverNow())
               : 0;
           nextStatus = 'paused';
@@ -356,9 +486,13 @@ export function createFirebaseBackend() {
           failure = 'not-paused';
           return;
         }
+        const autoRunning = current.drawMode === 'auto' && current.autoRunning === true;
         const remaining = Number(current.timer?.pausedRemainingMs);
-        const resumeAt =
-          Number.isFinite(remaining) && remaining > 0 ? serverNow() + remaining : null;
+        const seconds = clampInterval(current.timer?.intervalSec);
+        const resumeAt = autoRunning
+          ? serverNow() +
+            (Number.isFinite(remaining) && remaining > 0 ? remaining : seconds * 1000)
+          : null;
         nextStatus = 'playing';
         return {
           ...current,
@@ -386,15 +520,25 @@ export function createFirebaseBackend() {
           failure = 'missing';
           return;
         }
+        const seconds = clampInterval(intervalSec);
+        const autoRunning = current.drawMode === 'auto' && current.autoRunning === true;
         const timer = {
           ...(current.timer ?? {}),
-          intervalSec,
+          intervalSec: seconds,
         };
-        if (current.status === 'playing' && Number.isFinite(Number(timer.nextDrawAt))) {
-          timer.nextDrawAt = serverNow() + intervalSec * 1000;
+        if (
+          current.status === 'playing' &&
+          autoRunning &&
+          Number.isFinite(Number(timer.nextDrawAt))
+        ) {
+          timer.nextDrawAt = serverNow() + seconds * 1000;
         }
-        if (current.status === 'paused' && Number.isFinite(Number(timer.pausedRemainingMs))) {
-          timer.pausedRemainingMs = Math.min(Number(timer.pausedRemainingMs), intervalSec * 1000);
+        if (
+          current.status === 'paused' &&
+          autoRunning &&
+          Number.isFinite(Number(timer.pausedRemainingMs))
+        ) {
+          timer.pausedRemainingMs = Math.min(Number(timer.pausedRemainingMs), seconds * 1000);
         }
         return { ...current, timer };
       },
@@ -438,6 +582,8 @@ export function createFirebaseBackend() {
           marks: player.marks,
           drawn: current.drawn,
           round,
+          mode: current.mode,
+          pattern: current.pattern,
         });
         if (!validation.valid) {
           failure = validation.reason || 'invalid';
@@ -450,7 +596,7 @@ export function createFirebaseBackend() {
           round,
           claimedAt: claim.claimedAt,
         };
-        const finished = round === ROUNDS.length;
+        const finished = isGameComplete({ mode: current.mode, round });
 
         return {
           ...current,
@@ -459,6 +605,7 @@ export function createFirebaseBackend() {
             [String(round)]: winner,
           },
           status: finished ? 'finished' : 'roundOver',
+          autoRunning: false,
           timer: {
             ...(current.timer ?? {}),
             nextDrawAt: null,
@@ -487,13 +634,17 @@ export function createFirebaseBackend() {
           return;
         }
 
+        const seconds = clampInterval(intervalSec);
+        const autoRunning =
+          current.drawMode === 'auto' && current.claim.wasAutoRunning === true;
         return {
           ...current,
           claim: null,
           status: 'playing',
+          autoRunning,
           timer: {
             ...(current.timer ?? {}),
-            nextDrawAt: serverNow() + intervalSec * 1000,
+            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
             pausedRemainingMs: 0,
           },
         };
@@ -622,6 +773,8 @@ export function createFirebaseBackend() {
     joinRoom,
     claimRound,
     drawBall,
+    startAutoDraw,
+    setDrawMode,
     startGame,
     startNextRound,
     setPaused,

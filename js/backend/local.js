@@ -274,8 +274,13 @@ export function createLocalBackend() {
       request('claimRound', { roomCode, playerId, round }),
     drawBall: (roomCode, number, intervalSec) =>
       request('drawBall', { roomCode, number, intervalSec }),
-    startGame: (roomCode) => request('startGame', { roomCode }),
-    startNextRound: (roomCode) => request('startNextRound', { roomCode }),
+    startAutoDraw: (roomCode, number, intervalSec) =>
+      request('startAutoDraw', { roomCode, number, intervalSec }),
+    setDrawMode: (roomCode, drawMode) => request('setDrawMode', { roomCode, drawMode }),
+    startGame: (roomCode, mode, pattern) =>
+      request('startGame', { roomCode, mode, pattern }),
+    startNextRound: (roomCode, number, intervalSec) =>
+      request('startNextRound', { roomCode, number, intervalSec }),
     setPaused: (roomCode, paused) => request('setPaused', { roomCode, paused }),
     setInterval: (roomCode, intervalSec) => request('setInterval', { roomCode, intervalSec }),
     finalizeClaim: (roomCode, key) => request('finalizeClaim', { roomCode, claimKey: key }),

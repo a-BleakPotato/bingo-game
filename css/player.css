@@ -191,11 +191,203 @@ body.player-page::before {
   padding: max(0.7rem, env(safe-area-inset-top)) 0 128px;
 }
 
+.player-draw-header {
+  position: sticky;
+  top: max(0.35rem, env(safe-area-inset-top));
+  z-index: 550;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: min(92vw, 500px);
+  margin: 0 auto 0.48rem;
+  padding: 0.38rem 0.52rem;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 15px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(255, 79, 134, 0.16), transparent 9rem),
+    rgba(19, 22, 50, 0.94);
+  box-shadow: 0 7px 20px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(10px);
+}
+
+.player-draw-header.is-behind {
+  z-index: 400;
+}
+
+.draw-current {
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 auto;
+  border: 3px solid rgba(23, 26, 58, 0.92);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 33% 27%, rgba(255, 255, 255, 0.95), transparent 14%),
+    radial-gradient(circle at 40% 35%, #fffdf8, #f6e8d0 68%, #e7d2b0 100%);
+  color: var(--ink);
+  box-shadow:
+    0 4px 0 rgba(0, 0, 0, 0.25),
+    0 8px 16px rgba(0, 0, 0, 0.2);
+  line-height: 1;
+  transition: background-color 160ms ease;
+}
+
+.draw-current.is-empty {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.draw-current-letter {
+  margin-top: 0.18rem;
+  color: var(--ball-accent, var(--pink));
+  font-family: var(--display);
+  font-size: 0.6rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.draw-current-number {
+  margin-top: -0.08rem;
+  font-family: var(--display);
+  font-size: 1.65rem;
+  font-weight: 900;
+  letter-spacing: -0.06em;
+}
+
+.draw-current.is-empty .draw-current-letter,
+.draw-current.is-empty .draw-current-number {
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.draw-current[data-letter="B"] {
+  --ball-accent: var(--pink);
+}
+
+.draw-current[data-letter="I"] {
+  --ball-accent: var(--violet);
+}
+
+.draw-current[data-letter="N"] {
+  --ball-accent: var(--teal-deep);
+}
+
+.draw-current[data-letter="G"] {
+  --ball-accent: var(--yellow-deep);
+}
+
+.draw-current[data-letter="O"] {
+  --ball-accent: #f0763a;
+}
+
+.draw-recent {
+  min-width: 0;
+  flex: 1;
+}
+
+.draw-recent-label {
+  display: block;
+  color: rgba(255, 255, 255, 0.4);
+  font-family: var(--display);
+  font-size: 0.54rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.draw-recent-balls {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 32px;
+  margin-top: 0.2rem;
+}
+
+.draw-history-ball {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.04rem;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border: 2px solid rgba(23, 26, 58, 0.9);
+  border-radius: 50%;
+  background: var(--cream);
+  color: var(--ink);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.22);
+  font-family: var(--display);
+  font-size: 0.68rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.draw-history-ball:first-child {
+  background: var(--yellow);
+}
+
+.draw-history-ball small {
+  color: var(--ball-accent, var(--pink));
+  font-size: 0.44rem;
+  font-weight: 900;
+}
+
+.draw-history-ball[data-letter="B"] {
+  --ball-accent: var(--pink);
+}
+
+.draw-history-ball[data-letter="I"] {
+  --ball-accent: var(--violet);
+}
+
+.draw-history-ball[data-letter="N"] {
+  --ball-accent: var(--teal-deep);
+}
+
+.draw-history-ball[data-letter="G"] {
+  --ball-accent: var(--yellow-deep);
+}
+
+.draw-history-ball[data-letter="O"] {
+  --ball-accent: #f0763a;
+}
+
+.draw-waiting {
+  margin-top: 0.32rem;
+  color: rgba(255, 255, 255, 0.36);
+  font-size: 0.61rem;
+  font-weight: 550;
+}
+
 .player-round-row {
   display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 0.5rem;
   width: min(92vw, 500px);
   margin-bottom: 0.7rem;
+}
+
+.player-pattern-preview {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.player-pattern-preview .mini-pattern {
+  width: 54px;
+  padding: 3px;
+  gap: 2px;
+  border-width: 1.5px;
+}
+
+.player-pattern-preview .mini-pattern-label {
+  margin-bottom: 0.18rem;
+  font-size: 0.44rem;
 }
 
 .player-round-label {
@@ -236,7 +428,7 @@ body.player-page::before {
 }
 
 .player-card {
-  width: min(92vw, 500px, calc(100dvh - 229px));
+  width: min(92vw, 500px, calc(100dvh - 299px));
   min-width: 270px;
   padding: clamp(7px, 2.2vw, 12px);
   border: 3px solid var(--ink);
@@ -464,7 +656,7 @@ body.player-page::before {
   z-index: 500;
   display: grid;
   place-items: center;
-  padding: 1.1rem;
+  padding: max(82px, calc(env(safe-area-inset-top) + 76px)) 1.1rem 1.1rem;
   overflow: auto;
   background:
     radial-gradient(circle at 50% 28%, rgba(255, 79, 134, 0.24), transparent 24rem),
@@ -541,6 +733,28 @@ body.player-page::before {
   font-size: 0.88rem;
   font-weight: 520;
   line-height: 1.5;
+}
+
+.overlay-pattern-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 1.05rem auto 0;
+  color: rgba(23, 26, 58, 0.6);
+}
+
+.overlay-pattern-preview .mini-pattern {
+  width: 96px;
+  padding: 5px;
+  gap: 3px;
+}
+
+.freeze-waiting {
+  margin-top: 1rem;
+  color: rgba(23, 26, 58, 0.38);
+  font-size: 0.68rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
 }
 
 .summary-list {
@@ -716,7 +930,27 @@ body.player-page::before {
   }
 
   .player-card {
-    width: min(88vw, 500px, calc(100dvh - 193px));
+    width: min(88vw, 500px, calc(100dvh - 263px));
+  }
+
+  .player-draw-header {
+    margin-bottom: 0.34rem;
+    padding: 0.3rem 0.46rem;
+  }
+
+  .draw-current {
+    width: 52px;
+    height: 52px;
+  }
+
+  .draw-current-number {
+    font-size: 1.48rem;
+  }
+
+  .draw-history-ball {
+    width: 29px;
+    height: 29px;
+    font-size: 0.62rem;
   }
 
   .card-instruction {

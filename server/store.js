@@ -1,10 +1,14 @@
 import {
   MAX_PLAYERS,
   ROUNDS,
+  isGameComplete,
   isValidCard,
+  isValidPattern,
   isValidPlayerName,
   namesMatch,
+  normalizeMode,
   normalizeName,
+  normalizePattern,
   validateClaim,
 } from '../js/game-logic.js';
 import { getClaimKey } from '../js/backend/claim-key.js';
@@ -247,13 +251,15 @@ export function createStore({
     const player = room.players?.[playerId];
     if (!player) return { ok: false, error: 'player' };
 
-    // The local server is the claim authority. Recompute the pattern from the
-    // saved card, marks and drawn list before accepting the claim.
+    // The local server is the claim authority. Recompute the win from the saved
+    // card, marks, mode and pattern before accepting the claim.
     const validation = validateClaim({
       card: player.card,
       marks: player.marks,
       drawn: room.drawn,
       round: room.round,
+      mode: room.mode,
+      pattern: room.pattern,
     });
     if (!validation.valid) {
       return { ok: false, error: validation.reason || 'invalid' };
@@ -264,12 +270,14 @@ export function createStore({
       name: normalizeName(player.name),
       round: Number(room.round),
       claimedAt: now(),
+      wasAutoRunning: room.autoRunning === true,
     };
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
         claim,
         status: 'roundOver',
+        autoRunning: false,
         'timer/nextDrawAt': null,
         'timer/pausedRemainingMs': 0,
       }),
@@ -290,15 +298,18 @@ export function createStore({
     const drawn = Array.isArray(room.drawn) ? room.drawn : [];
     if (drawn.includes(number)) return { ok: false, error: 'drawn' };
 
-    const seconds = Math.min(15, Math.max(10, Math.round(Number(intervalSec) || 12)));
+    const seconds = clampInterval(intervalSec);
     const nextDrawn = [...drawn, number];
+    const autoRunning =
+      room.drawMode === 'auto' && room.autoRunning === true && nextDrawn.length < 75;
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
         drawn: nextDrawn,
         current: { letter: numberLetter(number), number },
+        autoRunning,
         'timer/intervalSec': seconds,
-        'timer/nextDrawAt': nextDrawn.length >= 75 ? null : now() + seconds * 1000,
+        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
         'timer/pausedRemainingMs': 0,
       }),
     );
@@ -306,16 +317,74 @@ export function createStore({
     return { ok: true };
   }
 
-  function startGame(roomCode) {
+  function startAutoDraw(roomCode, number, intervalSec) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+    if (room.drawMode !== 'auto') return { ok: false, error: 'not-auto' };
+    if (room.claim) return { ok: false, error: 'claimed' };
+    if (!Number.isInteger(number) || number < 1 || number > 75) {
+      return { ok: false, error: 'number' };
+    }
+
+    const drawn = Array.isArray(room.drawn) ? room.drawn : [];
+    if (drawn.includes(number)) return { ok: false, error: 'drawn' };
+
+    const seconds = clampInterval(intervalSec);
+    const nextDrawn = [...drawn, number];
+    const autoRunning = nextDrawn.length < 75;
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        drawn: nextDrawn,
+        current: { letter: numberLetter(number), number },
+        autoRunning,
+        'timer/intervalSec': seconds,
+        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true };
+  }
+
+  function setDrawMode(roomCode, drawMode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+
+    const mode = drawMode === 'manual' ? 'manual' : 'auto';
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        drawMode: mode,
+        autoRunning: false,
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+      }),
+    );
+
+    return { ok: true, drawMode: mode };
+  }
+
+  function startGame(roomCode, mode, pattern) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
     if (room.status !== 'lobby') return { ok: false, error: 'not-lobby' };
+
+    const normalizedMode = normalizeMode(mode);
+    const normalizedPattern = normalizePattern(pattern);
+
+    if (normalizedMode === 'pattern' && !isValidPattern(normalizedPattern)) {
+      return { ok: false, error: 'pattern' };
+    }
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
         status: 'playing',
         round: 1,
+        mode: normalizedMode,
+        pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
         claim: null,
+        autoRunning: false,
         'timer/nextDrawAt': null,
         'timer/pausedRemainingMs': 0,
       }),
@@ -324,32 +393,42 @@ export function createStore({
     return { ok: true };
   }
 
-  function startNextRound(roomCode) {
+  function startNextRound(roomCode, number, intervalSec) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
+    if (normalizeMode(room.mode) !== 'classic') {
+      return { ok: false, error: 'not-ready' };
+    }
     if (room.status !== 'roundOver' || Number(room.round) >= ROUNDS.length) {
       return { ok: false, error: 'not-ready' };
     }
     if (!room.roundWinners?.[room.round]) return { ok: false, error: 'winner' };
 
-    const intervalSec = Math.min(
-      15,
-      Math.max(10, Math.round(Number(room.timer?.intervalSec) || 12)),
-    );
-    const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
-    const hasBallsLeft = Array.from({ length: 75 }, (_, index) => index + 1).some(
-      (number) => !drawn.has(number),
-    );
+    const seconds = clampInterval(intervalSec ?? room.timer?.intervalSec);
+    const drawn = Array.isArray(room.drawn) ? room.drawn : [];
     const nextRound = Number(room.round) + 1;
+    const isAuto = room.drawMode === 'auto';
+    let nextDrawn = drawn;
+    let current = room.current ?? null;
+
+    if (isAuto && Number.isInteger(number) && number >= 1 && number <= 75 && !drawn.includes(number)) {
+      nextDrawn = [...drawn, number];
+      current = { letter: numberLetter(number), number };
+    }
+
+    const autoRunning = isAuto && nextDrawn.length < 75;
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
+        drawn: nextDrawn,
+        current,
         round: nextRound,
         status: 'playing',
         claim: null,
-        'timer/intervalSec': intervalSec,
+        autoRunning,
+        'timer/intervalSec': seconds,
         'timer/pausedRemainingMs': 0,
-        'timer/nextDrawAt': hasBallsLeft ? now() + intervalSec * 1000 : null,
+        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
       }),
     );
 
@@ -362,9 +441,12 @@ export function createStore({
 
     if (paused) {
       if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+      const autoRunning = room.drawMode === 'auto' && room.autoRunning === true;
       const nextDrawAt = Number(room.timer?.nextDrawAt);
       const remaining =
-        Number.isFinite(nextDrawAt) && nextDrawAt > 0 ? Math.max(1, nextDrawAt - now()) : 0;
+        autoRunning && Number.isFinite(nextDrawAt) && nextDrawAt > 0
+          ? Math.max(1, nextDrawAt - now())
+          : 0;
 
       publish(
         applyMerge(`rooms/${roomCode}`, {
@@ -377,8 +459,12 @@ export function createStore({
     }
 
     if (room.status !== 'paused') return { ok: false, error: 'not-paused' };
+    const autoRunning = room.drawMode === 'auto' && room.autoRunning === true;
     const remaining = Number(room.timer?.pausedRemainingMs);
-    const resumeAt = Number.isFinite(remaining) && remaining > 0 ? now() + remaining : null;
+    const seconds = clampInterval(room.timer?.intervalSec);
+    const resumeAt = autoRunning
+      ? now() + (Number.isFinite(remaining) && remaining > 0 ? remaining : seconds * 1000)
+      : null;
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
@@ -394,16 +480,21 @@ export function createStore({
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
 
-    const seconds = Math.min(15, Math.max(10, Math.round(Number(intervalSec) || 12)));
+    const seconds = clampInterval(intervalSec);
+    const autoRunning = room.drawMode === 'auto' && room.autoRunning === true;
     const timer = { ...(room.timer ?? {}), intervalSec: seconds };
     const updates = {
       'timer/intervalSec': seconds,
     };
 
-    if (room.status === 'playing' && Number.isFinite(Number(timer.nextDrawAt))) {
+    if (room.status === 'playing' && autoRunning && Number.isFinite(Number(timer.nextDrawAt))) {
       updates['timer/nextDrawAt'] = now() + seconds * 1000;
     }
-    if (room.status === 'paused' && Number.isFinite(Number(timer.pausedRemainingMs))) {
+    if (
+      room.status === 'paused' &&
+      autoRunning &&
+      Number.isFinite(Number(timer.pausedRemainingMs))
+    ) {
       updates['timer/pausedRemainingMs'] = Math.min(
         Number(timer.pausedRemainingMs),
         seconds * 1000,
@@ -432,6 +523,8 @@ export function createStore({
       marks: player.marks,
       drawn: room.drawn,
       round,
+      mode: room.mode,
+      pattern: room.pattern,
     });
     if (!validation.valid) {
       return { ok: false, error: validation.reason || 'invalid' };
@@ -443,12 +536,13 @@ export function createStore({
       round,
       claimedAt: claim.claimedAt,
     };
-    const finished = round === ROUNDS.length;
+    const finished = isGameComplete({ mode: room.mode, round });
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
         [`roundWinners/${round}`]: winner,
         status: finished ? 'finished' : 'roundOver',
+        autoRunning: false,
         'timer/nextDrawAt': null,
         'timer/pausedRemainingMs': 0,
       }),
@@ -464,12 +558,15 @@ export function createStore({
       return { ok: false, error: 'claim' };
     }
 
-    const seconds = Math.min(15, Math.max(10, Math.round(Number(intervalSec) || 12)));
+    const seconds = clampInterval(intervalSec);
+    const autoRunning =
+      room.drawMode === 'auto' && room.claim.wasAutoRunning === true;
     publish(
       applyMerge(`rooms/${roomCode}`, {
         claim: null,
         status: 'playing',
-        'timer/nextDrawAt': now() + seconds * 1000,
+        autoRunning,
+        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
         'timer/pausedRemainingMs': 0,
       }),
     );
@@ -541,6 +638,8 @@ export function createStore({
     joinRoom,
     claimRound,
     drawBall,
+    startAutoDraw,
+    setDrawMode,
     startGame,
     startNextRound,
     setPaused,
@@ -554,6 +653,10 @@ export function createStore({
     cleanupAbandonedRoom,
     hostGraceMs,
   };
+}
+
+function clampInterval(value) {
+  return Math.min(15, Math.max(10, Math.round(Number(value) || 12)));
 }
 
 function numberLetter(number) {

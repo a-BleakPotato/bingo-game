@@ -3,7 +3,7 @@
  * Everything here can be tested with `npm test`.
  */
 
-export const MAX_PLAYERS = 20;
+export const MAX_PLAYERS = 50;
 export const CARD_SIZE = 5;
 export const FREE_INDEX = 12;
 
@@ -38,6 +38,109 @@ export const ROUNDS = Object.freeze([
     shortDescription: 'All 25 spaces',
   }),
 ]);
+
+export const GAME_MODES = Object.freeze(['classic', 'blackout', 'pattern']);
+export const DEFAULT_MODE = 'classic';
+
+export const MODE_META = Object.freeze({
+  classic: Object.freeze({
+    id: 'classic',
+    name: 'Classic',
+    shortName: 'Classic',
+    description: 'Three rounds: LINE, DOUBLE, then BLACKOUT.',
+    rounds: 3,
+  }),
+  blackout: Object.freeze({
+    id: 'blackout',
+    name: 'Blackout only',
+    shortName: 'Blackout',
+    description: 'One round. The first full card wins.',
+    rounds: 1,
+  }),
+  pattern: Object.freeze({
+    id: 'pattern',
+    name: 'Pattern',
+    shortName: 'Pattern',
+    description: 'One round. Complete the host’s pattern.',
+    rounds: 1,
+  }),
+});
+
+/** Host-selectable patterns. Cell indices are row-major on a 5x5 card. */
+export const PATTERN_PRESETS = Object.freeze([
+  Object.freeze({
+    id: 'corners',
+    name: 'Four Corners',
+    cells: Object.freeze([0, 4, 20, 24]),
+  }),
+  Object.freeze({
+    id: 'x',
+    name: 'X',
+    cells: Object.freeze([0, 4, 6, 8, 12, 16, 18, 20, 24]),
+  }),
+  Object.freeze({
+    id: 'plus',
+    name: 'Plus',
+    cells: Object.freeze([2, 7, 10, 11, 12, 13, 14, 17, 22]),
+  }),
+  Object.freeze({
+    id: 'frame',
+    name: 'Frame',
+    cells: Object.freeze([0, 1, 2, 3, 4, 5, 9, 10, 14, 15, 19, 20, 21, 22, 23, 24]),
+  }),
+  Object.freeze({
+    id: 't',
+    name: 'Letter T',
+    cells: Object.freeze([0, 1, 2, 3, 4, 7, 12, 17, 22]),
+  }),
+  Object.freeze({
+    id: 'l',
+    name: 'Letter L',
+    cells: Object.freeze([0, 5, 10, 15, 20, 21, 22, 23, 24]),
+  }),
+]);
+
+export function normalizeMode(mode) {
+  return GAME_MODES.includes(mode) ? mode : DEFAULT_MODE;
+}
+
+export function getModeMeta(mode) {
+  return MODE_META[normalizeMode(mode)];
+}
+
+export function isSingleRoundMode(mode) {
+  return normalizeMode(mode) !== 'classic';
+}
+
+/** Keep only unique, valid cell indices, sorted row-major. */
+export function normalizePattern(pattern) {
+  if (!Array.isArray(pattern)) return [];
+  const cells = new Set();
+  pattern.forEach((cell) => {
+    const index = Number(cell);
+    if (Number.isInteger(index) && index >= 0 && index < 25) cells.add(index);
+  });
+  return [...cells].sort((a, b) => a - b);
+}
+
+/**
+ * A playable pattern needs at least one selected cell besides the free center.
+ * A center-only pattern would already be complete before the first draw.
+ */
+export function isValidPattern(pattern) {
+  return normalizePattern(pattern).some((index) => index !== FREE_INDEX);
+}
+
+export function getRoundName(mode, round) {
+  const normalized = normalizeMode(mode);
+  if (normalized === 'blackout') return 'BLACKOUT';
+  if (normalized === 'pattern') return 'PATTERN';
+  return getRoundMeta(round).name;
+}
+
+export function isGameComplete({ mode, round } = {}) {
+  return normalizeMode(mode) === 'classic' ? Number(round) >= ROUNDS.length : true;
+}
 
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -197,6 +300,28 @@ export function satisfiesRound(card, marks, round) {
   return false;
 }
 
+/**
+ * Single source of truth for every win condition. Classic uses the round
+ * sequence, blackout needs the whole card, and pattern needs every selected
+ * cell (the free center counts when selected). Extra marks are always fine.
+ */
+export function checkWin({ mode = DEFAULT_MODE, round = 1, pattern = [], card, marks } = {}) {
+  const normalized = normalizeMode(mode);
+
+  if (normalized === 'classic') {
+    return satisfiesRound(card, marks, round);
+  }
+
+  if (normalized === 'blackout') {
+    return isBlackout(card, marks);
+  }
+
+  const cells = normalizePattern(pattern);
+  if (!isValidPattern(cells)) return false;
+  if (!Array.isArray(card) || card.length !== 25) return false;
+  return cells.every((index) => isMarked(card, marks, index));
+}
+
 export function getRoundProgress(card, marks, round) {
   const roundNumber = Number(round);
   const lineCount = countCompletedLines(card, marks);
@@ -217,7 +342,14 @@ export function getRoundProgress(card, marks, round) {
  * A valid card, every "true" mark on that card, and the round's pattern are all
  * required. The free center is always considered marked.
  */
-export function validateClaim({ card, marks, drawn, round }) {
+export function validateClaim({
+  card,
+  marks,
+  drawn,
+  round,
+  mode = DEFAULT_MODE,
+  pattern = [],
+}) {
   const lineCount = Array.isArray(card) ? countCompletedLines(card, marks) : 0;
 
   if (!isValidCard(card)) {
@@ -255,13 +387,14 @@ export function validateClaim({ card, marks, drawn, round }) {
   }
 
   const roundNumber = Number(round);
-  if (!satisfiesRound(card, marks, roundNumber)) {
-    const meta = getRoundMeta(roundNumber);
-    return {
-      valid: false,
-      reason: `That card has not completed the ${meta.name} pattern yet.`,
-      lineCount,
-    };
+  const normalizedMode = normalizeMode(mode);
+
+  if (!checkWin({ mode: normalizedMode, round: roundNumber, pattern, card, marks })) {
+    const reason =
+      normalizedMode === 'pattern'
+        ? 'That card has not completed the host’s pattern yet.'
+        : `That card has not completed the ${getRoundName(normalizedMode, roundNumber)} pattern yet.`;
+    return { valid: false, reason, lineCount };
   }
 
   return { valid: true, reason: null, lineCount };

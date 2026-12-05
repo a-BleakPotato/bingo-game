@@ -130,12 +130,32 @@ export function createGameServer({
             );
             break;
           }
+          case 'startAutoDraw': {
+            sendResult(
+              ws,
+              id,
+              store.startAutoDraw(message.roomCode, message.number, message.intervalSec),
+            );
+            break;
+          }
+          case 'setDrawMode': {
+            sendResult(ws, id, store.setDrawMode(message.roomCode, message.drawMode));
+            break;
+          }
           case 'startGame': {
-            sendResult(ws, id, store.startGame(message.roomCode));
+            sendResult(
+              ws,
+              id,
+              store.startGame(message.roomCode, message.mode, message.pattern),
+            );
             break;
           }
           case 'startNextRound': {
-            sendResult(ws, id, store.startNextRound(message.roomCode));
+            sendResult(
+              ws,
+              id,
+              store.startNextRound(message.roomCode, message.number, message.intervalSec),
+            );
             break;
           }
           case 'setPaused': {
