@@ -35,7 +35,7 @@
           ".read": "auth != null",
           ".write": "auth != null",
           "$playerId": {
-            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'joinedAt']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12 && newData.child('joinedAt').isNumber())"
+            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'joinedAt']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12 && newData.child('joinedAt').isNumber() && (!data.exists() || data.parent().parent().child('status').val() != 'lobby') && (data.exists() || (root.child('rooms/' + $roomCode + '/playerCount').val() + root.child('rooms/' + $roomCode + '/waitlist').numChildren() < 50)))"
           }
         },
         "claim": {

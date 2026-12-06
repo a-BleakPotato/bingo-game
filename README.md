@@ -158,18 +158,25 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 
 ### Host layout
 
-The host page is a single scrollable column. The compact header shows the room code, **Players N/50**, the elapsed timer, and a small **Show QR** shortcut. The **Controls** card comes first and stays sticky during a game; the **Game mode** card stays visible but locks after start. The running-game ball, recent calls, and number board sit directly below Controls, followed by the lineup/waitlist, **Announcer**, and the **Join** section at the bottom. A localhost warning still appears when the host is opened through `localhost` or `127.0.0.1`.
+The host screen uses split, no-scroll-first layouts on laptop/TV widths (below ~900px it stacks).
+
+- **Lobby (before start):** left side shows **Players N/50** and the joined players in join order (with a "Waitlist 👎" section below when present). Right side shows a large scan-friendly QR (white background, quiet zone, high-contrast), the 5-character room code, the copyable join link, the **Game mode** card (Classic / Normal / Blackout / Pattern + pattern editor), and a large full-width **Start game** button. The Start button is disabled until at least one player has joined and (for Pattern mode) a pattern with at least one non-free-center cell is selected.
+- **Game (after start):** left side is the game focus — round/mode heading, elapsed timer, active pattern preview when relevant, the big current ball, recent calls, and the full 75-number B/I/N/G/O board. Right side is the host rail: **Controls** (sticky at top: Draw ball / Start Auto Draw, Manual/Auto, interval, Pause/Resume, Restart game, Close room), round/claim status, the player lineup + waitlist, and a compact join card at the bottom (QR, room code, join link) for latecomers who need to wait for the next game.
+- The header shows the title, room code, player count, elapsed timer, fullscreen toggle, and a **Settings** button. A localhost warning still appears when the host is opened through `localhost` or `127.0.0.1`.
 
 ### Waitlist
 
-A room holds at most 50 players and up to 50 people on its waitlist (`MAX_WAITLIST`). When a player tries to join a full room, the player page offers the waitlist instead of failing outright:
+A room holds at most 50 people total. The waitlist is not a separate fixed-size queue: it can only contain the **remaining empty seats** (`waitlistCount <= MAX_PLAYERS - playerCount`, so `playerCount + waitlistCount <= 50`).
 
-- Waitlist entries live at `waitlist/{PLAYER_ID}` with `{ name, joinedAt }`.
-- Names must be unique across both seated players and the waitlist.
-- The player sees a live position (`#1`, `#2`, …) and can leave the waitlist at any time.
-- When the room returns to the lobby, waiting players are promoted in `joinedAt` order into open seats, receive a fresh card, and land on their game screen automatically.
+- **Lobby join:** if there is room (`playerCount + waitlistCount < 50`), the player joins directly. If the room is at total capacity, the player sees **“This room is full.”** and no waitlist entry is created.
+- **Mid-game join:** if there is remaining capacity, the player is added to the waitlist and sees the game-in-progress message plus their live position (`#1`, `#2`, …). If not, they see **“This room is full.”**
+- Waitlist entries live at `waitlist/{PLAYER_ID}` with `{ name, joinedAt }`. Names must be unique across both seated players and the waitlist.
+- The player can leave the waitlist at any time, which frees that seat for someone else.
+- When the room returns to the lobby (**Restart game** / **Start Another Game**), every waitlisted player is promoted in `joinedAt` order into seats and receives a fresh card automatically (no leftovers, because total capacity was never exceeded). The promotion happens in the same atomic reset as the player re-cards.
+- The host player list shows a live summary like **Players 20/50 - Waitlist 5 - 25 seats open**.
 - The player identity persists in `localStorage` (`bingoNight.playerId` or the Firebase anonymous uid), so refreshing keeps the same place in line.
 - Waitlisted players never keep an abandoned room alive; only the host's presence does.
+- Both backends enforce the rule atomically (local store and Firebase transaction/rules) so two simultaneous joins cannot push the room past 50.
 
 ### Elapsed timer
 
@@ -183,7 +190,7 @@ The timer starts with the first round, freezes while paused, continues across Cl
 
 ### Player full-board sheet
 
-A **+** button next to the player's recent-calls strip opens a full 75-ball B/I/N/G/O sheet. Called numbers are highlighted, the latest call is emphasized, and uncalled numbers are dimmed. The sheet updates live while it is open, and it can be dismissed with the backdrop, the swipe-down handle, the close button, or **Esc**. It traps focus and uses `aria-modal`, safe-area padding, and the same styling on both backends. It never marks a card, blocks draws, or interferes with BINGO claims and game overlays.
+A large **+** button next to the player's recent-calls strip opens a full 75-ball B/I/N/G/O sheet. The button is sized for touch (>=48px target, clear border/contrast/pressed/focus states) and sits beside the horizontally scrollable recent-calls strip without squeezing it. Called numbers are highlighted, the latest call is emphasized, and uncalled numbers are dimmed. The sheet updates live while it is open, and it can be dismissed with the backdrop, the swipe-down handle, the close button, or **Esc**. It traps focus and uses `aria-modal`, safe-area padding, and the same styling on both backends. It never marks a card, blocks draws, or interferes with BINGO claims and game overlays.
 
 ### Fullscreen
 
@@ -192,7 +199,7 @@ Create and Join request fullscreen directly inside the click/submit gesture (wit
 ### Room lifecycle
 
 - Players can join only while the room is in the **lobby**.
-- At most **5 rooms** may exist at once. The shared limits live in `js/limits.js` (`MAX_ROOMS = 5`, `MAX_PLAYERS = 50`, `HOST_GRACE_MS = 45_000`).
+- At most **5 rooms** may exist at once. The shared limits live in `js/limits.js` (`MAX_ROOMS = 5`, `MAX_PLAYERS = 50`, `HOST_GRACE_MS = 45_000`). Waitlist capacity is derived from remaining seats (`MAX_PLAYERS - playerCount`), not a separate fixed cap.
 - Rooms live in the local server's memory at `rooms/{CODE}` with an `activeRooms/{CODE}` index entry. Both are written together.
 - **Close Room** deletes `rooms/{CODE}` and `activeRooms/{CODE}` immediately, in any game status. The slot is free as soon as the delete lands, and players see **“Room closed.”**
 - Only an explicit, confirmed **Close Room** deletes the room immediately. `pagehide` and `beforeunload` never delete rooms, so reloading, closing the tab, a crash, or a dropped connection all use the same grace period instead of destroying the game.

@@ -11,8 +11,6 @@ export const MAX_ROOMS = 5;
 /** Maximum number of players in a single room. */
 export const MAX_PLAYERS = 50;
 
-/** Maximum number of people who may queue for a seat in one room. */
-export const MAX_WAITLIST = 50;
 
 /** Auto-draw interval bounds, in whole seconds. */
 export const MIN_INTERVAL_SEC = 5;

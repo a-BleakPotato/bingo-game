@@ -15,7 +15,6 @@ import {
   HOST_GRACE_MS,
   MAX_PLAYERS,
   MAX_ROOMS,
-  MAX_WAITLIST,
   clampIntervalSec,
   isRoomStale,
 } from '../js/limits.js';
@@ -320,7 +319,9 @@ export function createStore({
     const players = room.players ?? {};
     const waitlist = room.waitlist ?? {};
     const count = Number(room.playerCount ?? Object.keys(players).length);
-    if (count >= MAX_PLAYERS) return { ok: false, error: 'full' };
+    const waitlistCount = Object.values(waitlist).filter((entry) => isPlainObject(entry)).length;
+    // A room can only hold 50 people total across players + waitlist.
+    if (count + waitlistCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
     if (Object.values(players).some((player) => namesMatch(player.name, name))) {
       return { ok: false, error: 'duplicate' };
     }
@@ -372,7 +373,11 @@ export function createStore({
     ) {
       return { ok: false, error: 'duplicate' };
     }
-    if (Object.keys(waitlist).filter((id) => isPlainObject(waitlist[id])).length >= MAX_WAITLIST) {
+
+    const playerCount = Number(room.playerCount ?? Object.keys(players).length);
+    const waitlistCount = Object.keys(waitlist).filter((id) => isPlainObject(waitlist[id])).length;
+    // Waitlist capacity is the remaining open seats: players + waitlist <= MAX_PLAYERS.
+    if (playerCount + waitlistCount >= MAX_PLAYERS) {
       return { ok: false, error: 'full' };
     }
 
@@ -624,7 +629,19 @@ export function createStore({
     });
 
     const promotion = promotionUpdates(room);
-    if (promotion) Object.assign(updates, promotion);
+    if (promotion) {
+      Object.assign(updates, promotion);
+      // Remove promoted entries from waitlist; clear the whole node when empty.
+      const remainingWaitlist = Object.entries(room.waitlist ?? {}).filter(
+        ([id, entry]) => isPlainObject(entry) && !promotion[`players/${id}`],
+      );
+      if (remainingWaitlist.length === 0) {
+        updates.waitlist = null;
+      }
+    } else {
+      updates.playerCount = Object.keys(room.players ?? {}).length;
+      // No promotions happened; keep waitlist as-is.
+    }
 
     publish(applyMerge(`rooms/${roomCode}`, updates));
     return { ok: true, gameNumber: nextGameNumber };

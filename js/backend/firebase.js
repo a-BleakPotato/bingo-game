@@ -29,7 +29,6 @@ import {
   HOST_GRACE_MS,
   MAX_PLAYERS,
   MAX_ROOMS,
-  MAX_WAITLIST,
   clampIntervalSec,
   isRoomStale,
 } from '../limits.js';
@@ -138,7 +137,9 @@ export async function createFirebaseBackend() {
     const players = room.players ?? {};
     const waitlist = room.waitlist ?? {};
     const startingCount = Number(room.playerCount ?? Object.keys(players).length);
-    if (startingCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
+    const waitlistCount = Object.values(waitlist).filter((entry) => entry && typeof entry === 'object').length;
+    // A room can only hold 50 people total across players + waitlist.
+    if (startingCount + waitlistCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
     if (Object.values(players).some((player) => namesMatch(player.name, name))) {
       return { ok: false, error: 'duplicate' };
     }
@@ -172,6 +173,20 @@ export async function createFirebaseBackend() {
     if (!result.committed) return { ok: false, error: failure ?? 'full' };
 
     try {
+      // Re-check total capacity after reserving the seat. This closes the race
+      // where a waitlist entry landed between our snapshot and the playerCount tx.
+      const latest = await getPath(`rooms/${roomCode}`);
+      const latestWaitlistCount = Object.values(latest?.waitlist ?? {}).filter((entry) => entry && typeof entry === 'object').length;
+      const latestCount = Number(latest?.playerCount ?? startingCount + 1);
+      if (latestCount + latestWaitlistCount > MAX_PLAYERS) {
+        await runTransaction(
+          countRef,
+          (current) => Math.max(0, Number(current ?? 1) - 1),
+          { applyLocally: false },
+        ).catch(() => {});
+        return { ok: false, error: 'full' };
+      }
+
       await setAt(ref(db, `rooms/${roomCode}/players/${playerId}`), {
         name: normalizeName(name),
         joinedAt: serverNow(),
@@ -231,7 +246,9 @@ export async function createFirebaseBackend() {
         const entries = Object.entries(raw).filter(
           ([, entry]) => entry && typeof entry === 'object',
         );
-        if (entries.length >= MAX_WAITLIST) {
+        const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+        // Waitlist capacity is the remaining open seats: players + waitlist <= MAX_PLAYERS.
+        if (playerCount + entries.length >= MAX_PLAYERS) {
           failure = 'full';
           return;
         }
@@ -253,8 +270,19 @@ export async function createFirebaseBackend() {
     );
 
     if (!result.committed) return { ok: false, error: failure ?? 'failed' };
+
+    // Close the race where a player joined between our read and the waitlist tx.
+    const latest = await getPath(`rooms/${roomCode}`);
+    const latestPlayerCount = Number(latest?.playerCount ?? Object.keys(latest?.players ?? {}).length);
+    const latestWaitlist = latest?.waitlist ?? {};
+    const latestWaitlistCount = Object.values(latestWaitlist).filter((entry) => entry && typeof entry === 'object').length;
+    if (latestPlayerCount + latestWaitlistCount > MAX_PLAYERS) {
+      await removeAt(ref(db, `rooms/${roomCode}/waitlist/${playerId}`)).catch(() => {});
+      return { ok: false, error: 'full' };
+    }
+
     if (position === null) {
-      position = waitlistPosition(result.snapshot?.val(), playerId);
+      position = waitlistPosition(result.snapshot?.val() ?? latestWaitlist, playerId);
     }
     return { ok: true, position };
   }

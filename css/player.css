@@ -1041,23 +1041,43 @@ body.player-page::before {
 }
 
 .board-sheet-open {
-  display: grid;
+  display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  flex: 0 0 auto;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.09);
+  width: 56px;
+  min-width: 56px;
+  height: 56px;
+  min-height: 56px;
+  flex: 0 0 56px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.42);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.14);
   color: #fff;
-  font-family: var(--display);
-  font-size: 1rem;
+  font: inherit;
   font-weight: 900;
   line-height: 1;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.16);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
-
 .board-sheet-open:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.72);
+  transform: translateY(-1px);
+}
+.board-sheet-open:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.16);
+}
+.board-sheet-open:focus-visible {
+  outline: 3px solid rgba(248, 200, 74, 0.85);
+  outline-offset: 3px;
+}
+.board-sheet-icon {
+  display: block;
+  font-size: 2rem;
+  line-height: 1;
+  transform: translateY(-1px);
 }
 
 /* Bottom sheet: the full 75-ball board */

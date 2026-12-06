@@ -10,7 +10,6 @@ import {
   DEFAULT_INTERVAL_SEC,
   HOST_GRACE_MS,
   MAX_PLAYERS,
-  MAX_WAITLIST,
   ROOMS_FULL_MESSAGE,
   clampIntervalSec,
 } from './limits.js';
@@ -54,6 +53,7 @@ const dom = {
   qrLoading: $('qrLoading'),
   copyJoinBtn: $('copyJoinBtn'),
   playerCountDisplay: $('playerCountDisplay'),
+  playerChipLabel: $('playerChipLabel'),
   playerTotal: $('playerTotal'),
   playerList: $('playerList'),
   roundKicker: $('roundKicker'),
@@ -82,7 +82,6 @@ const dom = {
   intervalHint: $('intervalHint'),
   controlHint: $('controlHint'),
   elapsedValue: $('elapsedValue'),
-  showQrBtn: $('showQrBtn'),
   restartGameBtn: $('restartGameBtn'),
   waitlistList: $('waitlistList'),
   waitlistCount: $('waitlistCount'),
@@ -123,6 +122,21 @@ const dom = {
   announcerRateValue: $('announcerRateValue'),
   announcerTestBtn: $('announcerTestBtn'),
   announcerUnsupported: $('announcerUnsupported'),
+  settingsBtn: $('settingsBtn'),
+  settingsDrawer: $('settingsDrawer'),
+  settingsBackdrop: $('settingsBackdrop'),
+  settingsPanel: $('settingsPanel'),
+  settingsCloseBtn: $('settingsCloseBtn'),
+  lobbyView: $('lobbyView'),
+  gameView: $('gameView'),
+  lobbyPlayerCount: $('lobbyPlayerCount'),
+  lobbyPlayerMeta: $('lobbyPlayerMeta'),
+  lobbyPlayerList: $('lobbyPlayerList'),
+  lobbyWaitlistBlock: $('lobbyWaitlistBlock'),
+  lobbyWaitlistCount: $('lobbyWaitlistCount'),
+  lobbyWaitlistList: $('lobbyWaitlistList'),
+  lobbyStartHint: $('lobbyStartHint'),
+  gameWaitlistBlock: $('gameWaitlistBlock'),
 };
 
 let backend = null;
@@ -163,6 +177,7 @@ const state = {
   drawLockTimer: null,
   serverOffset: 0,
   clockSyncedAt: 0,
+  settingsPreviousFocus: null,
   elapsedText: '',
   skipUnloadGuard: false,
   historyGuardActive: false,
@@ -326,6 +341,51 @@ function setupPatternEditor() {
       void persistModeDraft();
       renderModePicker(room);
     });
+  });
+}
+
+function openSettings() {
+  if (!dom.settingsDrawer || !dom.settingsDrawer.hidden) return;
+  state.settingsPreviousFocus = document.activeElement;
+  dom.settingsDrawer.hidden = false;
+  document.body.classList.add('has-modal');
+  window.setTimeout(() => dom.settingsCloseBtn?.focus({ preventScroll: true }), 30);
+}
+
+function closeSettings({ restoreFocus = true } = {}) {
+  if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
+  dom.settingsDrawer.hidden = true;
+  document.body.classList.remove('has-modal');
+  if (restoreFocus && state.settingsPreviousFocus?.isConnected) {
+    state.settingsPreviousFocus.focus({ preventScroll: true });
+  }
+  state.settingsPreviousFocus = null;
+}
+
+function setupSettings() {
+  dom.settingsBtn?.addEventListener('click', openSettings);
+  dom.settingsCloseBtn?.addEventListener('click', () => closeSettings());
+  dom.settingsBackdrop?.addEventListener('click', () => closeSettings());
+  document.addEventListener('keydown', (event) => {
+    if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSettings();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const items = [...dom.settingsPanel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && !el.hidden && el.offsetParent !== null);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   });
 }
 
@@ -654,13 +714,14 @@ function updateJoinDetails() {
 
 async function renderQr(joinUrl) {
   const token = ++state.qrToken;
+  if (!dom.roomQr || !dom.qrLoading) return;
   dom.roomQr.classList.remove('is-ready');
   dom.qrLoading.hidden = false;
-  dom.qrLoading.textContent = 'Making the magic square…';
+  dom.qrLoading.textContent = 'Making the magic square?';
 
   try {
     const dataUrl = await QRCode.toDataURL(joinUrl, {
-      width: 384,
+      width: 480,
       margin: 2,
       errorCorrectionLevel: 'M',
       color: { dark: '#171a3a', light: '#fffdf8' },
@@ -674,13 +735,16 @@ async function renderQr(joinUrl) {
     dom.roomQr.src = dataUrl;
   } catch {
     if (token !== state.qrToken) return;
-    dom.qrLoading.textContent = 'QR unavailable — share the link below.';
+    dom.qrLoading.textContent = 'QR unavailable ? share the link below.';
   }
 }
 
 function render() {
   const room = state.room;
   if (!room) return;
+  const inLobby = room.status === 'lobby';
+  if (dom.lobbyView) dom.lobbyView.hidden = !inLobby;
+  if (dom.gameView) dom.gameView.hidden = inLobby;
   updateJoinDetails();
   renderRound(room);
   renderPlayers(room);
@@ -726,9 +790,17 @@ function renderModePicker(room) {
       ? 'Pick at least one cell besides the free center so the game can’t be won instantly.'
       : 'Tap cells to build a pattern. The free center counts if selected.';
 
-  dom.startGameBtn.disabled = !inLobby || (mode === 'pattern' && !valid);
+  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+  const canStartLobby = inLobby && playerCount > 0 && (mode !== 'pattern' || valid) && !state.fatal && !state.closing;
+  dom.startGameBtn.disabled = !canStartLobby;
   dom.startGameBtn.title =
-    mode === 'pattern' && !valid ? 'Choose at least one cell besides the free center.' : '';
+    !inLobby
+      ? ''
+      : playerCount === 0
+        ? 'Wait for at least one player to join.'
+        : mode === 'pattern' && !valid
+          ? 'Choose at least one cell besides the free center.'
+          : '';
 }
 
 function renderRound(room) {
@@ -815,9 +887,15 @@ function renderPlayers(room) {
         Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) || String(aId).localeCompare(String(bId)),
     );
   const count = Number(room.playerCount ?? players.length ?? 0);
+  const seatsOpen = Math.max(0, MAX_PLAYERS - count);
   dom.playerCountDisplay.textContent = String(count);
-  dom.playerTotal.textContent = `${count} / ${MAX_PLAYERS}`;
-  if (dom.waitlistCount) dom.waitlistCount.textContent = `${waitlist.length} / ${MAX_WAITLIST}`;
+  if (dom.playerChipLabel) {
+    dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ''}`;
+  }
+  dom.playerTotal.textContent = `Players ${count}/${MAX_PLAYERS} - Waitlist ${waitlist.length} - ${seatsOpen} seats open`;
+  if (dom.waitlistCount) dom.waitlistCount.textContent = String(waitlist.length);
+  if (dom.lobbyPlayerCount) dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
+  if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
 
   const renderKey = `${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}|${waitlist
     .map(([id, entry]) => `${id}:${entry.name}`)
@@ -825,67 +903,80 @@ function renderPlayers(room) {
   if (renderKey === state.playerRenderKey) return;
   state.playerRenderKey = renderKey;
 
-  dom.playerList.replaceChildren();
-  if (players.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty-note';
-    empty.textContent = 'Invite the group. Their names will pop up here.';
-    dom.playerList.append(empty);
-  } else {
+  function buildPlayerRows(target, emptyText) {
+    target.replaceChildren();
+    if (players.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-note';
+      empty.textContent = emptyText;
+      target.append(empty);
+      return;
+    }
     players.forEach(([id, player], index) => {
       const row = document.createElement('div');
       row.className = 'player-row';
-
       const avatar = document.createElement('span');
       avatar.className = 'player-avatar';
       avatar.style.setProperty('--avatar-color', AVATAR_COLORS[index % AVATAR_COLORS.length]);
       avatar.textContent = getPlayerInitial(player.name);
       avatar.setAttribute('aria-hidden', 'true');
-
       const name = document.createElement('span');
       name.className = 'player-name';
       name.textContent = normalizeName(player.name) || 'Player';
-
       const ready = document.createElement('span');
       ready.className = 'player-ready';
       ready.textContent = 'Ready';
       ready.title = id;
-
       row.append(avatar, name, ready);
-      dom.playerList.append(row);
+      target.append(row);
     });
   }
 
-  if (!dom.waitlistList) return;
-  dom.waitlistList.replaceChildren();
-  if (waitlist.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty-note';
-    empty.textContent = 'No one is waiting for a seat.';
-    dom.waitlistList.append(empty);
-    return;
+  function buildWaitlistRows(target) {
+    target.replaceChildren();
+    waitlist.forEach(([id, entry], index) => {
+      const row = document.createElement('div');
+      row.className = 'waitlist-row';
+      const position = document.createElement('span');
+      position.className = 'waitlist-position';
+      position.textContent = String(index + 1);
+      const name = document.createElement('span');
+      name.className = 'waitlist-name';
+      name.textContent = normalizeName(entry.name) || 'Player';
+      const note = document.createElement('span');
+      note.className = 'waitlist-note';
+      note.textContent = 'Next up';
+      note.title = id;
+      row.append(position, name, note);
+      target.append(row);
+    });
   }
 
-  waitlist.forEach(([id, entry], index) => {
-    const row = document.createElement('div');
-    row.className = 'waitlist-row';
+  buildPlayerRows(dom.playerList, 'No players yet.');
+  if (dom.lobbyPlayerList) buildPlayerRows(dom.lobbyPlayerList, 'Invite the group. Their names will pop up here.');
 
-    const position = document.createElement('span');
-    position.className = 'waitlist-position';
-    position.textContent = String(index + 1);
+  if (dom.waitlistList) {
+    if (waitlist.length === 0) {
+      dom.waitlistList.replaceChildren();
+      const empty = document.createElement('p');
+      empty.className = 'empty-note';
+      empty.textContent = 'No one is waiting for a seat.';
+      dom.waitlistList.append(empty);
+    } else {
+      buildWaitlistRows(dom.waitlistList);
+    }
+  }
+  if (dom.lobbyWaitlistList) buildWaitlistRows(dom.lobbyWaitlistList);
+  if (dom.gameWaitlistBlock) dom.gameWaitlistBlock.hidden = waitlist.length === 0;
+  if (dom.lobbyWaitlistBlock) dom.lobbyWaitlistBlock.hidden = waitlist.length === 0;
 
-    const name = document.createElement('span');
-    name.className = 'waitlist-name';
-    name.textContent = normalizeName(entry.name) || 'Player';
-
-    const note = document.createElement('span');
-    note.className = 'waitlist-note';
-    note.textContent = 'Next up';
-    note.title = id;
-
-    row.append(position, name, note);
-    dom.waitlistList.append(row);
-  });
+  if (dom.lobbyStartHint) {
+    const mode = normalizeMode(room.mode);
+    const pattern = normalizePattern(room.pattern);
+    if (count === 0) dom.lobbyStartHint.textContent = 'Waiting for at least one player to join before starting.';
+    else if (mode === 'pattern' && pattern.length === 0) dom.lobbyStartHint.textContent = 'Choose at least one pattern square before starting.';
+    else dom.lobbyStartHint.textContent = '';
+  }
 }
 
 function renderBoard(room) {
@@ -1013,6 +1104,12 @@ function renderControls(room) {
   }
 
   const noBalls = state.pool.length === 0;
+  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+  const pattern = normalizePattern(room.pattern);
+  const canStartLobby = status === 'lobby' && playerCount > 0 && (mode !== 'pattern' || pattern.length > 0) && !state.fatal && !state.closing;
+  dom.startGameBtn.disabled = !canStartLobby;
+  dom.startGameBtn.title = playerCount === 0 ? 'Wait for at least one player to join.' : (mode === 'pattern' && pattern.length === 0 ? 'Choose a pattern first.' : '');
+
   dom.drawBtn.disabled = !controls.manualDrawEnabled;
   dom.drawBtn.title = drawMode === 'auto' ? 'Switch to Manual to draw one ball at a time.' : '';
 
@@ -1349,6 +1446,13 @@ async function startGame() {
   const room = state.room;
   if (!room || room.status !== 'lobby' || state.closing) return;
 
+  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+  if (playerCount <= 0) {
+    showToast('Wait for at least one player to join before starting.', 'error');
+    renderControls(room);
+    return;
+  }
+
   const mode = normalizeMode(state.modeDraft);
   const pattern = normalizePattern(state.patternDraft);
   if (mode === 'pattern' && !isValidPattern(pattern)) {
@@ -1534,8 +1638,8 @@ async function updateIntervalSetting(value) {
   }
 }
 
-async function copyJoinLink() {
-  const joinUrl = dom.copyJoinBtn.dataset.url || (state.roomCode ? buildJoinUrl(state.roomCode) : '');
+async function copyJoinLink(btn) {
+  const joinUrl = btn?.dataset?.url || dom.copyJoinBtn.dataset.url || (state.roomCode ? buildJoinUrl(state.roomCode) : '');
   if (!joinUrl) return;
 
   try {
@@ -1551,6 +1655,11 @@ async function copyJoinLink() {
       helper.select();
       document.execCommand('copy');
       helper.remove();
+    }
+    if (btn) {
+      const original = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = original || 'Copy'; }, 1400);
     }
     showToast('Join link copied.', 'success');
   } catch {
@@ -1864,12 +1973,7 @@ function bindEvents() {
   dom.intervalRange.addEventListener('change', () => {
     void updateIntervalSetting(dom.intervalRange.value);
   });
-  dom.copyJoinBtn.addEventListener('click', () => {
-    void copyJoinLink();
-  });
-  dom.showQrBtn?.addEventListener('click', () => {
-    dom.joinCard?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
+  dom.copyJoinBtn.addEventListener('click', () => copyJoinLink(dom.copyJoinBtn));
   dom.restartGameBtn?.addEventListener('click', () => {
     void restartGame();
   });
@@ -1886,6 +1990,7 @@ async function init() {
   }, 250);
   setupBoard();
   setupPatternEditor();
+  setupSettings();
   setupAnnouncer();
   showLanWarning();
   state.confirmModal = createConfirmModal({ id: 'host-confirm' });

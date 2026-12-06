@@ -6,7 +6,6 @@ import {
   DEFAULT_INTERVAL_SEC,
   MAX_INTERVAL_SEC,
   MAX_PLAYERS,
-  MAX_WAITLIST,
   MIN_INTERVAL_SEC,
 } from '../js/limits.js';
 import { createStore } from '../server/store.js';
@@ -138,41 +137,88 @@ test('interval changes made while paused apply to the resumed countdown', () => 
   assert.equal(store.read('rooms/PAUSE/startedAt'), 4_000);
 });
 
-test('joinWaitlist assigns positions, rejects duplicate names, and respects the cap', () => {
+test('joinWaitlist assigns positions, rejects duplicate names, and uses remaining-seat capacity', () => {
   let clock = 1_000;
   const store = createStore({ now: () => clock });
   const card = generateCard(seededRng(201));
-  store.createRoom('WAIT1', baseRoom({ status: 'lobby', playerCount: 1 }));
-  store.merge('rooms/WAIT1', {
-    'players/ana': { name: 'Ana', joinedAt: 1, card, marks: { 0: true } },
-  });
+  // 20 players in room => only 30 waitlist seats remain.
+  const players = { ana: { name: 'Ana', joinedAt: 1, card, marks: { 0: true } } };
+  for (let i = 1; i < 20; i += 1) {
+    players[`p${i}`] = { name: `Player ${i}`, joinedAt: i + 1, card, marks: { 0: true } };
+  }
+  store.createRoom('WAIT1', baseRoom({ status: 'playing', playerCount: 20, players }));
 
-  assert.equal(store.joinWaitlist('WAIT1', 'p1', 'Bob').position, 1);
+  assert.equal(store.joinWaitlist('WAIT1', 'w1', 'Bob').position, 1);
   clock = 2_000;
-  assert.equal(store.joinWaitlist('WAIT1', 'p2', 'Cara').position, 2);
-  assert.deepEqual(store.joinWaitlist('WAIT1', 'p1', 'Bob'), { ok: true, position: 1 });
-  assert.deepEqual(store.joinWaitlist('WAIT1', 'p3', ' bOb '), {
-    ok: false,
-    error: 'duplicate',
-  });
-  assert.deepEqual(store.joinWaitlist('WAIT1', 'p4', 'ana'), {
-    ok: false,
-    error: 'duplicate',
-  });
+  assert.equal(store.joinWaitlist('WAIT1', 'w2', 'Cara').position, 2);
+  assert.deepEqual(store.joinWaitlist('WAIT1', 'w1', 'Bob'), { ok: true, position: 1 });
+  assert.deepEqual(store.joinWaitlist('WAIT1', 'w3', ' bOb '), { ok: false, error: 'duplicate' });
+  assert.deepEqual(store.joinWaitlist('WAIT1', 'w4', 'ana'), { ok: false, error: 'duplicate' });
 
-  assert.equal(store.leaveWaitlist('WAIT1', 'p1').ok, true);
-  assert.equal(store.joinWaitlist('WAIT1', 'p2', 'Cara').position, 1);
+  assert.equal(store.leaveWaitlist('WAIT1', 'w1').ok, true);
+  assert.equal(store.joinWaitlist('WAIT1', 'w2', 'Cara').position, 1);
 
-  // Fill the remaining queue slots, then confirm the next join is refused.
+  // Fill remaining waitlist seats (20 players + 30 waitlist = 50 total).
   const full = {};
-  for (let index = 0; index < MAX_WAITLIST; index += 1) {
+  for (let index = 0; index < 30; index += 1) {
     full[`fill-${index}`] = { name: `Fill ${index}`, joinedAt: 10 + index };
   }
   store.merge('rooms/WAIT1', { waitlist: full });
-  assert.deepEqual(store.joinWaitlist('WAIT1', 'late', 'Late'), {
-    ok: false,
-    error: 'full',
-  });
+  assert.deepEqual(store.joinWaitlist('WAIT1', 'late', 'Late'), { ok: false, error: 'full' });
+});
+
+test('joinRoom and joinWaitlist enforce total capacity at the boundary', () => {
+  const store = createStore({ now: () => 1_000 });
+  const card = generateCard(seededRng(301));
+  // 49 players + 1 waitlisted = full (50 total). No more lobby joins or waitlist entries.
+  const players = {};
+  for (let i = 0; i < 49; i += 1) {
+    players[`p${i}`] = { name: `P${i}`, joinedAt: i + 1, card, marks: { 0: true } };
+  }
+  store.createRoom('CAP1', baseRoom({
+    status: 'lobby',
+    playerCount: 49,
+    players,
+    waitlist: { w1: { name: 'Waiting', joinedAt: 100 } },
+  }));
+
+  assert.deepEqual(store.joinRoom('CAP1', 'late', 'Late', generateCard(seededRng(302))), { ok: false, error: 'full' });
+  assert.deepEqual(store.joinWaitlist('CAP1', 'late2', 'Late2'), { ok: false, error: 'full' });
+
+  // Free one waitlist seat => one waitlist entry can join, but not a direct lobby join that would exceed total.
+  store.leaveWaitlist('CAP1', 'w1');
+  assert.deepEqual(store.joinWaitlist('CAP1', 'late2', 'Late2'), { ok: true, position: 1 });
+  assert.deepEqual(store.joinRoom('CAP1', 'late', 'Late', generateCard(seededRng(303))), { ok: false, error: 'full' });
+});
+
+test('restart promotes every waitlisted player when total never exceeds 50', () => {
+  const store = createStore({ now: () => 50_000 });
+  // 48 players + 2 waitlisted (total 50) => after restart all 50 become players, waitlist empty.
+  const players = {};
+  for (let index = 0; index < 48; index += 1) {
+    players[`p${index}`] = { name: `Player ${index}`, joinedAt: index + 1, card: generateCard(seededRng(index + 10)), marks: { 0: true } };
+  }
+  store.createRoom('REST2', baseRoom({
+    status: 'finished',
+    gameNumber: 1,
+    playerCount: 48,
+    players,
+    waitlist: {
+      second: { name: 'Second', joinedAt: 200 },
+      first: { name: 'First', joinedAt: 100 },
+    },
+  }));
+
+  const result = store.restartGame('REST2');
+  assert.deepEqual(result, { ok: true, gameNumber: 2 });
+  assert.equal(store.read('rooms/REST2/playerCount'), 50);
+  assert.equal(store.read('rooms/REST2/players/first/name'), 'First');
+  assert.equal(store.read('rooms/REST2/players/second/name'), 'Second');
+  const waitlist = store.read('rooms/REST2/waitlist');
+  assert.ok(waitlist == null || (typeof waitlist === 'object' && Object.keys(waitlist).length === 0));
+  // promoted players got fresh cards/marks
+  assert.deepEqual(store.read('rooms/REST2/players/first/marks'), { 0: true });
+  assert.equal(Array.isArray(store.read('rooms/REST2/players/first/card')), true);
 });
 
 test('restartGame resets the room atomically, re-cards players, and promotes the waitlist', () => {

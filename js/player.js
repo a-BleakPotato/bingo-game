@@ -588,14 +588,27 @@ async function resolveRoom(rawCode) {
     const waitlistEntry = room.waitlist?.[state.playerId];
 
     if (!me && room.status !== 'lobby' && !waitlistEntry) {
+      // Mid-game room: let the player join the waitlist (capacity enforced on submit).
       state.room = room;
       state.lastRoom = room;
-      showCodeScreen({
-        message:
-          room.status === 'finished'
-            ? 'That game has already finished. Ask the host for a new room.'
-            : 'Game already started. Joining is closed for this room.',
-      });
+      updateRoomUrl(code);
+      connectToRoom(code);
+      if (room.status === 'finished') {
+        showCodeScreen({
+          message: 'That game has already finished. Ask the host for a new room.',
+        });
+      } else {
+        showJoinScreen({
+          title: 'Game in progress',
+          message:
+            'This game is already running. Enter your name to join the waitlist — you’ll get a fresh card when the host starts another game (if a seat is open).',
+          roomCode: code,
+          keepInput: false,
+        });
+        dom.joinRoomBtn.disabled = false;
+        dom.joinRoomBtn.textContent = 'Join waitlist';
+        dom.playerNameInput.disabled = false;
+      }
       return;
     }
 
@@ -660,10 +673,21 @@ function handleRoomSnapshot(room) {
         dom.joinRoomBtn.textContent = 'Grab my card';
       }
     } else if (state.screen === 'name') {
-      dom.playerNameInput.disabled = true;
-      dom.joinRoomBtn.disabled = true;
-      dom.joinRoomBtn.textContent = 'Joining closed';
-      setInlineError(dom.nameError, 'The host already started the game. Joining is closed.');
+      // Game is in progress (or finished): allow joining the waitlist from this screen.
+      if (room.status === 'finished') {
+        dom.playerNameInput.disabled = true;
+        dom.joinRoomBtn.disabled = true;
+        dom.joinRoomBtn.textContent = 'Game finished';
+        setInlineError(dom.nameError, 'That game has already finished. Ask the host for a new room.');
+      } else {
+        dom.playerNameInput.disabled = false;
+        dom.joinRoomBtn.disabled = false;
+        dom.joinRoomBtn.textContent = 'Join waitlist';
+        setInlineError(
+          dom.nameError,
+          'This game is in progress. Join the waitlist to get in when the next game starts (if a seat is open).',
+        );
+      }
     } else if (state.screen === 'waitlist') {
       state.waitlisted = false;
       showCodeScreen({
@@ -720,11 +744,27 @@ async function joinRoom(event) {
 
     if (!result.ok) {
       if (result.error === 'full') {
+        // Total capacity (players + waitlist) is full. Do not create a waitlist entry.
+        setInlineError(dom.nameError, 'This room is full.');
+        showToast('This room is full.', 'error');
+        return;
+      }
+
+      if (result.error === 'started') {
+        // Mid-game join: add to waitlist only if there is remaining capacity.
         const wait = await backend.joinWaitlist(state.roomCode, state.playerId, name);
         if (wait.ok) {
           state.waitlisted = true;
-          showWaitlistScreen({ position: wait.position });
-          showToast('The room is full. You’re on the waitlist.', 'info');
+          showWaitlistScreen({
+            position: wait.position,
+            note: 'This game is in progress. You’ll get a fresh card when the host starts another game.',
+          });
+          showToast(`Game in progress — you’re #${wait.position || 1} on the waitlist.`, 'info');
+          return;
+        }
+        if (wait.error === 'full') {
+          setInlineError(dom.nameError, 'This room is full.');
+          showToast('This room is full.', 'error');
           return;
         }
         if (wait.error === 'duplicate') {
@@ -739,7 +779,7 @@ async function joinRoom(event) {
           setInlineError(dom.nameError, 'Pick a name between 1 and 12 characters.');
           return;
         }
-        setInlineError(dom.nameError, 'The waitlist is full right now. Try again soon.');
+        setInlineError(dom.nameError, JOIN_ERRORS[wait.error] ?? JOIN_ERRORS.started);
         return;
       }
 
@@ -750,11 +790,10 @@ async function joinRoom(event) {
       }
 
       setInlineError(dom.nameError, JOIN_ERRORS[result.error] ?? JOIN_ERRORS.started);
-      if (result.error === 'started' || result.error === 'missing') {
+      if (result.error === 'missing') {
         dom.playerNameInput.disabled = true;
         dom.joinRoomBtn.disabled = true;
-        dom.joinRoomBtn.textContent =
-          result.error === 'started' ? 'Joining closed' : 'Room closed';
+        dom.joinRoomBtn.textContent = 'Room closed';
       }
       return;
     }
