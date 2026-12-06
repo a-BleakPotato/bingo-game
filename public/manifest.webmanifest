@@ -1,0 +1,20 @@
+{
+  "name": "Bingo Night",
+  "short_name": "Bingo",
+  "description": "Realtime party bingo for one host screen and up to 50 players.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone", "browser"],
+  "orientation": "any",
+  "background_color": "#131632",
+  "theme_color": "#131632",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

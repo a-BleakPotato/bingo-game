@@ -286,16 +286,18 @@ test('validateClaim requires marks when the pattern is otherwise empty', () => {
 });
 
 test('game modes expose metadata and normalize unknown values', () => {
-  assert.deepEqual([...GAME_MODES], ['classic', 'blackout', 'pattern']);
+  assert.deepEqual([...GAME_MODES], ['classic', 'normal', 'blackout', 'pattern']);
   assert.equal(DEFAULT_MODE, 'classic');
   assert.equal(normalizeMode('pattern'), 'pattern');
   assert.equal(normalizeMode('blackout'), 'blackout');
+  assert.equal(normalizeMode('normal'), 'normal');
   assert.equal(normalizeMode('nope'), 'classic');
   assert.equal(normalizeMode(undefined), 'classic');
   assert.equal(normalizeMode(null), 'classic');
 
-  assert.equal(Object.keys(MODE_META).length, 3);
+  assert.equal(Object.keys(MODE_META).length, 4);
   assert.equal(getModeMeta('classic').rounds, 3);
+  assert.equal(getModeMeta('normal').rounds, 1);
   assert.equal(getModeMeta('blackout').name, 'Blackout only');
   assert.equal(getModeMeta('pattern').name, 'Pattern');
   assert.equal(getModeMeta('bogus').id, 'classic');
@@ -303,6 +305,7 @@ test('game modes expose metadata and normalize unknown values', () => {
 
 test('single-round modes finish after one round and get mode-aware labels', () => {
   assert.equal(isSingleRoundMode('classic'), false);
+  assert.equal(isSingleRoundMode('normal'), true);
   assert.equal(isSingleRoundMode('blackout'), true);
   assert.equal(isSingleRoundMode('pattern'), true);
   assert.equal(isSingleRoundMode('bogus'), false);
@@ -310,12 +313,14 @@ test('single-round modes finish after one round and get mode-aware labels', () =
   assert.equal(getRoundName('classic', 1), 'LINE');
   assert.equal(getRoundName('classic', 2), 'DOUBLE');
   assert.equal(getRoundName('classic', 3), 'BLACKOUT');
+  assert.equal(getRoundName('normal', 1), 'LINE');
   assert.equal(getRoundName('blackout', 2), 'BLACKOUT');
   assert.equal(getRoundName('pattern', 1), 'PATTERN');
 
   assert.equal(isGameComplete({ mode: 'classic', round: 1 }), false);
   assert.equal(isGameComplete({ mode: 'classic', round: 2 }), false);
   assert.equal(isGameComplete({ mode: 'classic', round: 3 }), true);
+  assert.equal(isGameComplete({ mode: 'normal', round: 1 }), true);
   assert.equal(isGameComplete({ mode: 'blackout', round: 1 }), true);
   assert.equal(isGameComplete({ mode: 'pattern', round: 1 }), true);
 });
@@ -367,6 +372,17 @@ test('checkWin applies the classic round sequence', () => {
   // Classic is the default when no mode is supplied.
   assert.equal(checkWin({ round: 1, card, marks: oneLine }), true);
   assert.equal(checkWin({ round: 3, card, marks: oneLine }), false);
+});
+
+test('checkWin treats normal as a single line round, free center included', () => {
+  const card = generateCard(seededRng(44));
+  const row = marksForLine(card, 0);
+  const centerRow = marksForLine(card, 2);
+
+  assert.equal(checkWin({ mode: 'normal', round: 1, card, marks: row }), true);
+  assert.equal(checkWin({ mode: 'normal', round: 1, card, marks: centerRow }), true);
+  assert.equal(checkWin({ mode: 'normal', round: 1, card, marks: {} }), false);
+  assert.equal(checkWin({ mode: 'normal', round: 2, card, marks: row }), true);
 });
 
 test('checkWin needs a full card for blackout regardless of round', () => {

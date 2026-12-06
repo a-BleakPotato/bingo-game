@@ -7,6 +7,7 @@
     <meta name="description" content="Your Bingo Night card. Mark called numbers and call BINGO." />
     <title>Your card — Bingo Night</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/css/base.css" />
     <link rel="stylesheet" href="/css/player.css" />
   </head>
@@ -87,6 +88,31 @@
           <p class="screen-footnote">Your card appears only after you choose a name.</p>
         </section>
 
+        <section class="player-screen waitlist-screen" id="waitlistScreen" hidden>
+          <div class="screen-brand brand">
+            <span class="brand-mark" aria-hidden="true">B</span>
+            <span class="brand-name">Bingo Night <span>Room <b id="waitlistRoomLabel">·····</b></span></span>
+          </div>
+          <div class="screen-card">
+            <span class="screen-eyebrow">Full house</span>
+            <h1>You’re on the waitlist</h1>
+            <p class="screen-subtitle">
+              All 50 seats are taken right now. Stay on this screen and you’ll be
+              seated automatically when a spot opens.
+            </p>
+            <div class="waitlist-position-card">
+              <span>Your position</span>
+              <strong id="waitlistPosition">#1</strong>
+            </div>
+            <p class="waitlist-note" id="waitlistNote">
+              Keep this page open. The host will see you in the lineup.
+            </p>
+            <button class="btn btn-ghost player-submit" id="leaveWaitlistBtn" type="button">
+              Leave waitlist
+            </button>
+          </div>
+        </section>
+
         <section class="game-screen" id="gameScreen" hidden>
           <div class="player-draw-header" id="playerDrawHeader" aria-live="polite">
             <div class="draw-current" id="drawCurrentBall">
@@ -94,7 +120,18 @@
               <span class="draw-current-number" id="drawCurrentNumber">--</span>
             </div>
             <div class="draw-recent">
-              <span class="draw-recent-label">Previous calls</span>
+              <div class="draw-recent-head">
+                <span class="draw-recent-label">Previous calls</span>
+                <button
+                  class="board-sheet-open"
+                  id="boardSheetOpenBtn"
+                  type="button"
+                  aria-label="Open the full 75-ball board"
+                  aria-haspopup="dialog"
+                >
+                  +
+                </button>
+              </div>
               <div class="draw-recent-balls" id="drawHistory"></div>
               <p class="draw-waiting" id="drawWaiting">Waiting for the first draw</p>
             </div>
@@ -102,6 +139,7 @@
 
           <div class="player-round-row">
             <span class="player-round-label" id="roundLabel">Waiting room</span>
+            <span class="player-elapsed" id="playerElapsed">0:00</span>
             <div class="player-pattern-preview" id="playerPatternPreview" hidden>
               <span class="mini-pattern-label">Pattern</span>
               <div class="mini-pattern" id="playerPatternGrid" aria-label="Winning pattern preview"></div>
@@ -158,6 +196,34 @@
           <div class="mini-pattern" id="playerFinishPatternGrid" aria-label="Winning pattern preview"></div>
         </div>
         <p class="freeze-waiting" id="playerWaitingNote" hidden>Waiting for the host…</p>
+      </section>
+    </div>
+
+    <div class="board-sheet" id="boardSheet" hidden>
+      <div class="board-sheet-backdrop" data-sheet-dismiss></div>
+      <section
+        class="board-sheet-panel"
+        id="boardSheetPanel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="boardSheetTitle"
+        tabindex="-1"
+      >
+        <button
+          class="board-sheet-handle"
+          id="boardSheetHandle"
+          type="button"
+          aria-label="Close full board"
+        ></button>
+        <header class="board-sheet-head">
+          <div>
+            <span class="board-sheet-kicker">Every number</span>
+            <h2 id="boardSheetTitle">Full board</h2>
+          </div>
+          <button class="board-sheet-close" id="boardSheetCloseBtn" type="button">Close</button>
+        </header>
+        <div class="board-sheet-grid" id="boardSheetGrid" aria-label="Bingo number board"></div>
+        <p class="board-sheet-foot" id="boardSheetFoot">0 of 75 called</p>
       </section>
     </div>
 

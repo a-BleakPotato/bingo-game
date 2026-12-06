@@ -1,5 +1,6 @@
 import {
   ROUNDS,
+  generateCard,
   isGameComplete,
   isValidCard,
   isValidPattern,
@@ -10,7 +11,14 @@ import {
   normalizePattern,
   validateClaim,
 } from '../js/game-logic.js';
-import { HOST_GRACE_MS, MAX_PLAYERS, MAX_ROOMS, isRoomStale } from '../js/limits.js';
+import {
+  HOST_GRACE_MS,
+  MAX_PLAYERS,
+  MAX_ROOMS,
+  MAX_WAITLIST,
+  clampIntervalSec,
+  isRoomStale,
+} from '../js/limits.js';
 import { getClaimKey } from '../js/backend/claim-key.js';
 
 function normalizePath(path) {
@@ -35,6 +43,18 @@ function related(a, b) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 1-based queue position for a waitlisted player, by join order. */
+function waitlistPosition(waitlist, playerId) {
+  const entries = Object.entries(waitlist ?? {})
+    .filter(([, entry]) => isPlainObject(entry))
+    .sort(
+      ([aId, a], [bId, b]) =>
+        Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) || String(aId).localeCompare(String(bId)),
+    );
+  const index = entries.findIndex(([id]) => id === playerId);
+  return index < 0 ? null : index + 1;
 }
 
 /**
@@ -298,9 +318,17 @@ export function createStore({
     if (room.status !== 'lobby') return { ok: false, error: 'started' };
 
     const players = room.players ?? {};
+    const waitlist = room.waitlist ?? {};
     const count = Number(room.playerCount ?? Object.keys(players).length);
     if (count >= MAX_PLAYERS) return { ok: false, error: 'full' };
     if (Object.values(players).some((player) => namesMatch(player.name, name))) {
+      return { ok: false, error: 'duplicate' };
+    }
+    if (
+      Object.entries(waitlist).some(
+        ([id, entry]) => id !== playerId && isPlainObject(entry) && namesMatch(entry.name, name),
+      )
+    ) {
       return { ok: false, error: 'duplicate' };
     }
     if (!isValidPlayerName(name)) return { ok: false, error: 'name' };
@@ -314,10 +342,94 @@ export function createStore({
         card,
         marks: { 0: true },
       },
+      [`waitlist/${playerId}`]: null,
     });
 
     publish(changed);
     return { ok: true, playerId };
+  }
+
+  function joinWaitlist(roomCode, playerId, name) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.players?.[playerId]) return { ok: false, error: 'already' };
+    if (!isValidPlayerName(name)) return { ok: false, error: 'name' };
+
+    const players = room.players ?? {};
+    const waitlist = room.waitlist ?? {};
+
+    if (isPlainObject(waitlist[playerId])) {
+      return { ok: true, position: waitlistPosition(waitlist, playerId) };
+    }
+
+    if (Object.values(players).some((player) => namesMatch(player.name, name))) {
+      return { ok: false, error: 'duplicate' };
+    }
+    if (
+      Object.entries(waitlist).some(
+        ([id, entry]) => id !== playerId && isPlainObject(entry) && namesMatch(entry.name, name),
+      )
+    ) {
+      return { ok: false, error: 'duplicate' };
+    }
+    if (Object.keys(waitlist).filter((id) => isPlainObject(waitlist[id])).length >= MAX_WAITLIST) {
+      return { ok: false, error: 'full' };
+    }
+
+    publish(
+      applyMerge(`rooms/${roomCode}`, {
+        [`waitlist/${playerId}`]: { name: normalizeName(name), joinedAt: now() },
+      }),
+    );
+
+    const nextWaitlist = readRaw(`rooms/${roomCode}`)?.waitlist ?? {};
+    return { ok: true, position: waitlistPosition(nextWaitlist, playerId) };
+  }
+
+  function leaveWaitlist(roomCode, playerId) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (!isPlainObject(room.waitlist?.[playerId])) return { ok: true };
+
+    publish(applySet(`rooms/${roomCode}/waitlist/${playerId}`, null));
+    return { ok: true };
+  }
+
+  /**
+   * Move waiting players into open seats in joinedAt order. Returns a merge
+   * payload (or null when nothing can be promoted) so callers can apply it in
+   * the same atomic write as their own reset.
+   */
+  function promotionUpdates(room) {
+    const players = room.players ?? {};
+    const waitlist = room.waitlist ?? {};
+    const capacity = MAX_PLAYERS - Object.keys(players).length;
+    if (capacity <= 0) return null;
+
+    const promoted = Object.entries(waitlist)
+      .filter(([, entry]) => isPlainObject(entry))
+      .sort(
+        ([aId, a], [bId, b]) =>
+          Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) ||
+          String(aId).localeCompare(String(bId)),
+      )
+      .slice(0, capacity);
+    if (promoted.length === 0) return null;
+
+    const updates = {};
+    let count = Object.keys(players).length;
+    promoted.forEach(([id, entry]) => {
+      updates[`players/${id}`] = {
+        name: normalizeName(entry.name),
+        joinedAt: Number(entry.joinedAt) || now(),
+        card: generateCard(),
+        marks: { 0: true },
+      };
+      updates[`waitlist/${id}`] = null;
+      count += 1;
+    });
+    updates.playerCount = count;
+    return updates;
   }
 
   function claimRound(roomCode, playerId, round) {
@@ -377,7 +489,8 @@ export function createStore({
     const drawn = Array.isArray(room.drawn) ? room.drawn : [];
     if (drawn.includes(number)) return { ok: false, error: 'drawn' };
 
-    const seconds = clampInterval(intervalSec);
+    const seconds = clampIntervalSec(intervalSec);
+    const timestamp = now();
     const nextDrawn = [...drawn, number];
     const autoRunning =
       room.drawMode === 'auto' && room.autoRunning === true && nextDrawn.length < 75;
@@ -388,7 +501,8 @@ export function createStore({
         current: { letter: numberLetter(number), number },
         autoRunning,
         'timer/intervalSec': seconds,
-        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
+        'timer/lastDrawAt': timestamp,
+        'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
         'timer/pausedRemainingMs': 0,
       }),
     );
@@ -409,7 +523,8 @@ export function createStore({
     const drawn = Array.isArray(room.drawn) ? room.drawn : [];
     if (drawn.includes(number)) return { ok: false, error: 'drawn' };
 
-    const seconds = clampInterval(intervalSec);
+    const seconds = clampIntervalSec(intervalSec);
+    const timestamp = now();
     const nextDrawn = [...drawn, number];
     const autoRunning = nextDrawn.length < 75;
 
@@ -419,7 +534,8 @@ export function createStore({
         current: { letter: numberLetter(number), number },
         autoRunning,
         'timer/intervalSec': seconds,
-        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
+        'timer/lastDrawAt': timestamp,
+        'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
         'timer/pausedRemainingMs': 0,
       }),
     );
@@ -464,12 +580,54 @@ export function createStore({
         pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
         claim: null,
         autoRunning: false,
+        startedAt: now(),
+        pausedAt: null,
+        pausedTotalMs: 0,
+        finishedAt: null,
+        'timer/lastDrawAt': null,
         'timer/nextDrawAt': null,
         'timer/pausedRemainingMs': 0,
       }),
     );
 
     return { ok: true };
+  }
+
+  function restartGame(roomCode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+
+    const nextGameNumber = Number(room.gameNumber ?? 1) + 1;
+    const updates = {
+      gameNumber: nextGameNumber,
+      status: 'lobby',
+      round: 1,
+      drawn: [],
+      current: null,
+      claim: null,
+      roundWinners: null,
+      autoRunning: false,
+      startedAt: null,
+      pausedAt: null,
+      pausedTotalMs: 0,
+      finishedAt: null,
+      'timer/lastDrawAt': null,
+      'timer/nextDrawAt': null,
+      'timer/pausedRemainingMs': 0,
+    };
+
+    // Keep the room code, mode, and pattern; every current player gets a fresh
+    // card and a clean mark set in the same atomic merge.
+    Object.keys(room.players ?? {}).forEach((playerId) => {
+      updates[`players/${playerId}/card`] = generateCard();
+      updates[`players/${playerId}/marks`] = { 0: true };
+    });
+
+    const promotion = promotionUpdates(room);
+    if (promotion) Object.assign(updates, promotion);
+
+    publish(applyMerge(`rooms/${roomCode}`, updates));
+    return { ok: true, gameNumber: nextGameNumber };
   }
 
   function startNextRound(roomCode, number, intervalSec) {
@@ -483,7 +641,7 @@ export function createStore({
     }
     if (!room.roundWinners?.[room.round]) return { ok: false, error: 'winner' };
 
-    const seconds = clampInterval(intervalSec ?? room.timer?.intervalSec);
+    const seconds = clampIntervalSec(intervalSec ?? room.timer?.intervalSec);
     const drawn = Array.isArray(room.drawn) ? room.drawn : [];
     const nextRound = Number(room.round) + 1;
     const isAuto = room.drawMode === 'auto';
@@ -496,6 +654,7 @@ export function createStore({
     }
 
     const autoRunning = isAuto && nextDrawn.length < 75;
+    const timestamp = now();
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
@@ -506,8 +665,9 @@ export function createStore({
         claim: null,
         autoRunning,
         'timer/intervalSec': seconds,
+        'timer/lastDrawAt': nextDrawn.length > drawn.length ? timestamp : room.timer?.lastDrawAt ?? null,
         'timer/pausedRemainingMs': 0,
-        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
+        'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
       }),
     );
 
@@ -530,6 +690,7 @@ export function createStore({
       publish(
         applyMerge(`rooms/${roomCode}`, {
           status: 'paused',
+          pausedAt: now(),
           'timer/nextDrawAt': null,
           'timer/pausedRemainingMs': remaining,
         }),
@@ -540,14 +701,18 @@ export function createStore({
     if (room.status !== 'paused') return { ok: false, error: 'not-paused' };
     const autoRunning = room.drawMode === 'auto' && room.autoRunning === true;
     const remaining = Number(room.timer?.pausedRemainingMs);
-    const seconds = clampInterval(room.timer?.intervalSec);
+    const seconds = clampIntervalSec(room.timer?.intervalSec);
     const resumeAt = autoRunning
       ? now() + (Number.isFinite(remaining) && remaining > 0 ? remaining : seconds * 1000)
       : null;
+    const pausedAt = Number(room.pausedAt);
+    const pausedFor = Number.isFinite(pausedAt) ? Math.max(0, now() - pausedAt) : 0;
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
         status: 'playing',
+        pausedAt: null,
+        pausedTotalMs: Math.max(0, Number(room.pausedTotalMs) || 0) + pausedFor,
         'timer/nextDrawAt': resumeAt,
         'timer/pausedRemainingMs': 0,
       }),
@@ -559,29 +724,28 @@ export function createStore({
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
 
-    const seconds = clampInterval(intervalSec);
+    const seconds = clampIntervalSec(intervalSec);
     const autoRunning = room.drawMode === 'auto' && room.autoRunning === true;
-    const timer = { ...(room.timer ?? {}), intervalSec: seconds };
     const updates = {
       'timer/intervalSec': seconds,
     };
 
-    if (room.status === 'playing' && autoRunning && Number.isFinite(Number(timer.nextDrawAt))) {
-      updates['timer/nextDrawAt'] = now() + seconds * 1000;
+    if (room.status === 'playing' && autoRunning) {
+      // Keep the cadence anchored to the last actual draw. If the new interval
+      // has already elapsed, schedule the next draw immediately (within 1s).
+      const lastDrawAt = Number(room.timer?.lastDrawAt);
+      const anchor =
+        Number.isFinite(lastDrawAt) && lastDrawAt > 0 ? lastDrawAt : now();
+      updates['timer/nextDrawAt'] = Math.max(anchor + seconds * 1000, now());
     }
-    if (
-      room.status === 'paused' &&
-      autoRunning &&
-      Number.isFinite(Number(timer.pausedRemainingMs))
-    ) {
-      updates['timer/pausedRemainingMs'] = Math.min(
-        Number(timer.pausedRemainingMs),
-        seconds * 1000,
-      );
+    if (room.status === 'paused' && autoRunning) {
+      // A paused change takes effect on resume: the next countdown uses the new
+      // full interval instead of the old remaining slice.
+      updates['timer/pausedRemainingMs'] = seconds * 1000;
     }
 
     publish(applyMerge(`rooms/${roomCode}`, updates));
-    return { ok: true };
+    return { ok: true, intervalSec: seconds };
   }
 
   function finalizeClaim(roomCode, claimKey) {
@@ -622,6 +786,7 @@ export function createStore({
         [`roundWinners/${round}`]: winner,
         status: finished ? 'finished' : 'roundOver',
         autoRunning: false,
+        finishedAt: finished ? now() : null,
         'timer/nextDrawAt': null,
         'timer/pausedRemainingMs': 0,
       }),
@@ -637,15 +802,18 @@ export function createStore({
       return { ok: false, error: 'claim' };
     }
 
-    const seconds = clampInterval(intervalSec);
+    const seconds = clampIntervalSec(intervalSec);
     const autoRunning =
       room.drawMode === 'auto' && room.claim.wasAutoRunning === true;
+    const timestamp = now();
     publish(
       applyMerge(`rooms/${roomCode}`, {
         claim: null,
         status: 'playing',
         autoRunning,
-        'timer/nextDrawAt': autoRunning ? now() + seconds * 1000 : null,
+        'timer/intervalSec': seconds,
+        'timer/lastDrawAt': timestamp,
+        'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
         'timer/pausedRemainingMs': 0,
       }),
     );
@@ -748,12 +916,15 @@ export function createStore({
     subscribe,
     createRoom,
     joinRoom,
+    joinWaitlist,
+    leaveWaitlist,
     claimRound,
     drawBall,
     startAutoDraw,
     setDrawMode,
     startGame,
     startNextRound,
+    restartGame,
     setPaused,
     setInterval: setIntervalSetting,
     finalizeClaim,
@@ -767,10 +938,6 @@ export function createStore({
     sweepStaleRooms,
     hostGraceMs,
   };
-}
-
-function clampInterval(value) {
-  return Math.min(15, Math.max(10, Math.round(Number(value) || 12)));
 }
 
 function numberLetter(number) {

@@ -68,21 +68,53 @@ body.host-page::before {
 }
 
 .host-shell {
-  width: min(1720px, calc(100% - 48px));
+  width: min(1080px, calc(100% - 48px));
   margin: 0 auto;
-  padding: 22px 0 34px;
+  padding: 18px 0 34px;
 }
 
 .host-header {
   display: flex;
   align-items: center;
-  gap: 1.25rem;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.1rem;
   min-height: 58px;
-  margin-bottom: 22px;
+  margin-bottom: 18px;
 }
 
 .host-brand {
   margin-right: auto;
+}
+
+.host-header-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.host-elapsed-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-height: 43px;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.host-elapsed-chip strong {
+  color: var(--teal);
+  font-family: var(--display);
+  font-size: 1rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
 }
 
 .host-room-chip {
@@ -152,10 +184,10 @@ body.host-page::before {
   color: rgba(255, 255, 255, 0.75);
 }
 
-.host-grid {
+.host-column {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 350px;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
 }
 
@@ -689,6 +721,84 @@ body.host-page::before {
   margin-bottom: 0.9rem;
 }
 
+.controls-card.is-sticky {
+  position: sticky;
+  top: 10px;
+  z-index: 80;
+  border-color: rgba(248, 200, 74, 0.26);
+  background: rgba(21, 24, 52, 0.95);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(14px);
+}
+
+.waitlist-block {
+  margin-top: 1.1rem;
+  padding-top: 1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.waitlist-heading {
+  margin-bottom: 0.6rem !important;
+}
+
+.waitlist-heading h3 {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.8);
+  font-family: var(--display);
+  font-size: 0.95rem;
+  font-weight: 900;
+}
+
+.waitlist-list {
+  display: grid;
+  gap: 0.4rem;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.waitlist-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 38px;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.13);
+}
+
+.waitlist-position {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: rgba(248, 200, 74, 0.16);
+  color: var(--yellow);
+  font-family: var(--display);
+  font-size: 0.66rem;
+  font-weight: 900;
+}
+
+.waitlist-name {
+  flex: 1;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waitlist-note {
+  color: rgba(255, 255, 255, 0.3);
+  font-size: 0.58rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .join-code {
   margin: 0.2rem 0 0.95rem;
   color: var(--yellow);
@@ -854,7 +964,7 @@ body.host-page::before {
 
 .mode-picker {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.45rem;
 }
 
@@ -901,6 +1011,11 @@ body.host-page::before {
 .mode-option:disabled {
   cursor: default;
   opacity: 0.75;
+}
+
+.mode-card.is-locked .mode-lock-note {
+  color: var(--yellow);
+  opacity: 0.8;
 }
 
 .pattern-editor {
@@ -1607,27 +1722,14 @@ body.host-page::before {
 }
 
 @media (max-width: 1180px) {
-  .host-grid {
-    grid-template-columns: minmax(0, 1fr) 322px;
-  }
-
   .host-shell {
-    width: min(100% - 32px, 1720px);
+    width: min(100% - 32px, 1080px);
   }
 }
 
 @media (max-width: 980px) {
-  .host-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .host-rail {
+  .mode-picker {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .controls-card,
-  .announcer-card {
-    grid-column: 1 / -1;
   }
 
   .player-list {
@@ -1637,28 +1739,42 @@ body.host-page::before {
 
 @media (max-width: 700px) {
   .host-shell {
-    width: min(100% - 22px, 1720px);
+    width: min(100% - 22px, 1080px);
     padding-top: 15px;
   }
 
   .host-header {
-    flex-wrap: wrap;
-    gap: 0.65rem;
+    gap: 0.55rem;
     margin-bottom: 14px;
   }
 
   .host-brand {
-    width: calc(100% - 120px);
+    width: auto;
+  }
+
+  .host-header-chips {
+    order: 3;
+    width: 100%;
+    gap: 0.4rem;
   }
 
   .host-header-actions {
-    order: 3;
-    width: 100%;
-    justify-content: space-between;
+    order: 2;
+    margin-left: auto;
   }
 
   .host-room-chip {
-    order: 2;
+    order: 0;
+  }
+
+  .host-player-chip,
+  .host-elapsed-chip {
+    min-height: 38px;
+    padding: 0.45rem 0.7rem;
+  }
+
+  .controls-card.is-sticky {
+    top: 4px;
   }
 
   .round-banner {

@@ -1,6 +1,9 @@
 import { getBackend } from './backend/index.js';
+import { getElapsedMs, formatElapsed } from './elapsed.js';
+import { requestFullscreenSafe, setupFullscreenToggle } from './fullscreen.js';
 import { HOST_GRACE_MS } from './limits.js';
 import {
+  COLUMNS,
   FREE_INDEX,
   formatBall,
   generateCard,
@@ -38,13 +41,26 @@ const dom = {
   joinedRoomLabel: $('joinedRoomLabel'),
   joinRoomBtn: $('joinRoomBtn'),
   changeRoomBtn: $('changeRoomBtn'),
+  waitlistScreen: $('waitlistScreen'),
+  waitlistRoomLabel: $('waitlistRoomLabel'),
+  waitlistPosition: $('waitlistPosition'),
+  waitlistNote: $('waitlistNote'),
+  leaveWaitlistBtn: $('leaveWaitlistBtn'),
   gameScreen: $('gameScreen'),
   playerDrawHeader: $('playerDrawHeader'),
+  playerElapsed: $('playerElapsed'),
   drawCurrentBall: $('drawCurrentBall'),
   drawCurrentLetter: $('drawCurrentLetter'),
   drawCurrentNumber: $('drawCurrentNumber'),
   drawHistory: $('drawHistory'),
   drawWaiting: $('drawWaiting'),
+  boardSheetOpenBtn: $('boardSheetOpenBtn'),
+  boardSheet: $('boardSheet'),
+  boardSheetPanel: $('boardSheetPanel'),
+  boardSheetHandle: $('boardSheetHandle'),
+  boardSheetCloseBtn: $('boardSheetCloseBtn'),
+  boardSheetGrid: $('boardSheetGrid'),
+  boardSheetFoot: $('boardSheetFoot'),
   roundLabel: $('roundLabel'),
   playerPatternPreview: $('playerPatternPreview'),
   playerPatternGrid: $('playerPatternGrid'),
@@ -94,6 +110,16 @@ const state = {
   freezeMode: null,
   lastRoundKey: '',
   drawHistoryKey: '',
+  waitlisted: false,
+  waitlistPosition: 0,
+  boardSheetOpen: false,
+  boardSheetCells: new Map(),
+  boardSheetKey: '',
+  boardSheetPreviousFocus: null,
+  serverOffset: 0,
+  clockSyncedAt: 0,
+  elapsedText: '',
+  fullscreenButton: null,
 };
 
 function makeId() {
@@ -119,6 +145,38 @@ function getPlayerId() {
 
 let backend = null;
 
+function serverNow() {
+  return Date.now() + state.serverOffset;
+}
+
+async function syncServerClock() {
+  if (!backend?.serverTime) return;
+  const sentAt = Date.now();
+  try {
+    const value = await backend.serverTime();
+    const receivedAt = Date.now();
+    const offset = Number(value) + Math.round((receivedAt - sentAt) / 2) - receivedAt;
+    if (Number.isFinite(offset)) {
+      state.serverOffset = offset;
+      state.clockSyncedAt = receivedAt;
+    }
+  } catch {
+    // Keep the last offset; the backend still owns the timestamps.
+  }
+}
+
+function waitlistPositionFor(waitlist, playerId) {
+  const entries = Object.entries(waitlist ?? {})
+    .filter(([, entry]) => entry && typeof entry === 'object')
+    .sort(
+      ([aId, a], [bId, b]) =>
+        Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) ||
+        String(aId).localeCompare(String(bId)),
+    );
+  const index = entries.findIndex(([id]) => id === playerId);
+  return index < 0 ? 0 : index + 1;
+}
+
 function showToast(message, tone = 'info') {
   clearTimeout(state.toastTimer);
   dom.playerToast.textContent = message;
@@ -142,9 +200,11 @@ function setInlineError(element, message) {
 function hideAllScreens() {
   dom.codeScreen.hidden = true;
   dom.nameScreen.hidden = true;
+  dom.waitlistScreen.hidden = true;
   dom.gameScreen.hidden = true;
   dom.closedScreen.hidden = true;
   dom.bingoDock.hidden = true;
+  closeBoardSheet({ restoreFocus: false });
 }
 
 function hideFreeze() {
@@ -196,6 +256,137 @@ function showNameScreen() {
   dom.joinRoomBtn.textContent = 'Grab my card';
   dom.nameCounter.textContent = String(normalizeName(dom.playerNameInput.value).length);
   window.setTimeout(() => dom.playerNameInput.focus({ preventScroll: true }), 80);
+}
+
+function showWaitlistScreen({ position = 0, note = '' } = {}) {
+  hideFreeze();
+  hideAllScreens();
+  state.screen = 'waitlist';
+  state.waitlisted = true;
+  state.waitlistPosition = Number(position) || state.waitlistPosition || 1;
+  dom.waitlistRoomLabel.textContent = state.roomCode ?? '·····';
+  dom.waitlistPosition.textContent = `#${state.waitlistPosition}`;
+  dom.waitlistNote.textContent =
+    note ||
+    (state.room?.status === 'lobby'
+      ? 'Keep this page open. A seat opens up as soon as someone leaves.'
+      : 'The game is running. You’ll be seated automatically when the room returns to the lobby.');
+  dom.waitlistScreen.hidden = false;
+}
+
+function setupBoardSheet() {
+  COLUMNS.forEach((column, columnIndex) => {
+    const columnEl = document.createElement('div');
+    columnEl.className = 'board-sheet-column';
+    columnEl.dataset.letter = column.letter;
+
+    const label = document.createElement('span');
+    label.className = 'board-sheet-column-label';
+    label.textContent = column.letter;
+
+    const numbers = document.createElement('div');
+    numbers.className = 'board-sheet-numbers';
+
+    for (let number = column.min; number <= column.max; number += 1) {
+      const cell = document.createElement('span');
+      cell.className = 'board-sheet-cell';
+      cell.dataset.number = String(number);
+      cell.setAttribute('aria-label', `${column.letter} ${number}`);
+      cell.textContent = String(number);
+      numbers.append(cell);
+      state.boardSheetCells.set(number, cell);
+    }
+
+    columnEl.append(label, numbers);
+    dom.boardSheetGrid.append(columnEl);
+  });
+
+  dom.boardSheetOpenBtn.addEventListener('click', openBoardSheet);
+  dom.boardSheetCloseBtn.addEventListener('click', () => closeBoardSheet());
+  dom.boardSheetHandle.addEventListener('click', () => closeBoardSheet());
+  dom.boardSheet.addEventListener('click', (event) => {
+    if (event.target.hasAttribute('data-sheet-dismiss')) closeBoardSheet();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (!state.boardSheetOpen) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeBoardSheet();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const items = [...dom.boardSheetPanel.querySelectorAll('button, [href], [tabindex]')].filter(
+      (element) => !element.disabled && !element.hidden,
+    );
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+
+  let swipeStartY = null;
+  dom.boardSheetHandle.addEventListener(
+    'touchstart',
+    (event) => {
+      swipeStartY = event.touches[0]?.clientY ?? null;
+    },
+    { passive: true },
+  );
+  dom.boardSheetHandle.addEventListener(
+    'touchend',
+    (event) => {
+      if (swipeStartY === null) return;
+      const endY = event.changedTouches[0]?.clientY ?? swipeStartY;
+      if (endY - swipeStartY > 48) closeBoardSheet();
+      swipeStartY = null;
+    },
+    { passive: true },
+  );
+}
+
+function openBoardSheet() {
+  if (!state.room || state.screen !== 'game' || !dom.boardSheet.hidden) return;
+  state.boardSheetPreviousFocus = document.activeElement;
+  dom.boardSheet.hidden = false;
+  state.boardSheetOpen = true;
+  document.body.classList.add('has-modal');
+  state.boardSheetKey = '';
+  renderBoardSheet(state.room);
+  window.setTimeout(() => dom.boardSheetCloseBtn.focus({ preventScroll: true }), 30);
+}
+
+function closeBoardSheet({ restoreFocus = true } = {}) {
+  if (dom.boardSheet.hidden) return;
+  dom.boardSheet.hidden = true;
+  state.boardSheetOpen = false;
+  document.body.classList.remove('has-modal');
+  if (restoreFocus && state.boardSheetPreviousFocus?.isConnected) {
+    state.boardSheetPreviousFocus.focus({ preventScroll: true });
+  }
+  state.boardSheetPreviousFocus = null;
+}
+
+function renderBoardSheet(room) {
+  if (!room) return;
+  const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
+  const latest = Number.isInteger(room.current?.number) ? room.current.number : null;
+  const key = `${[...drawn].sort((a, b) => a - b).join(',')}|${latest}`;
+  dom.boardSheetFoot.textContent = `${drawn.size} of 75 called`;
+  if (key === state.boardSheetKey) return;
+  state.boardSheetKey = key;
+
+  state.boardSheetCells.forEach((cell, number) => {
+    cell.classList.toggle('is-called', drawn.has(number));
+    cell.classList.toggle('is-latest', number === latest);
+  });
 }
 
 function showGameScreen() {
@@ -394,8 +585,9 @@ async function resolveRoom(rawCode) {
     }
 
     const me = room.players?.[state.playerId];
+    const waitlistEntry = room.waitlist?.[state.playerId];
 
-    if (!me && room.status !== 'lobby') {
+    if (!me && room.status !== 'lobby' && !waitlistEntry) {
       state.room = room;
       state.lastRoom = room;
       showCodeScreen({
@@ -434,6 +626,7 @@ function handleRoomSnapshot(room) {
   if (me) {
     const enteringGame = !state.joined || state.screen !== 'game';
     state.joined = true;
+    state.waitlisted = false;
     if (enteringGame) showGameScreen();
     renderGame(room, me);
   } else {
@@ -443,7 +636,22 @@ function handleRoomSnapshot(room) {
       return;
     }
 
-    if (room.status === 'lobby') {
+    const waitEntry = room.waitlist?.[state.playerId];
+    if (waitEntry && typeof waitEntry === 'object') {
+      const position = waitlistPositionFor(room.waitlist, state.playerId);
+      if (state.screen === 'waitlist') {
+        state.waitlisted = true;
+        state.waitlistPosition = position;
+        dom.waitlistPosition.textContent = `#${position}`;
+        dom.waitlistNote.textContent =
+          room.status === 'lobby'
+            ? 'Keep this page open. A seat opens up as soon as someone leaves.'
+            : 'The game is running. You’ll be seated automatically when the room returns to the lobby.';
+      } else {
+        showWaitlistScreen({ position });
+      }
+    } else if (room.status === 'lobby') {
+      state.waitlisted = false;
       if (state.screen !== 'name') {
         showNameScreen();
       } else {
@@ -456,6 +664,11 @@ function handleRoomSnapshot(room) {
       dom.joinRoomBtn.disabled = true;
       dom.joinRoomBtn.textContent = 'Joining closed';
       setInlineError(dom.nameError, 'The host already started the game. Joining is closed.');
+    } else if (state.screen === 'waitlist') {
+      state.waitlisted = false;
+      showCodeScreen({
+        message: 'You’ve left the waitlist. Ask the host for a room with an open seat.',
+      });
     } else {
       showCodeScreen({
         message:
@@ -506,6 +719,30 @@ async function joinRoom(event) {
     const result = await backend.joinRoom(state.roomCode, state.playerId, name, card);
 
     if (!result.ok) {
+      if (result.error === 'full') {
+        const wait = await backend.joinWaitlist(state.roomCode, state.playerId, name);
+        if (wait.ok) {
+          state.waitlisted = true;
+          showWaitlistScreen({ position: wait.position });
+          showToast('The room is full. You’re on the waitlist.', 'info');
+          return;
+        }
+        if (wait.error === 'duplicate') {
+          setInlineError(
+            dom.nameError,
+            'That name is already taken in this room. Try a different one.',
+          );
+          dom.playerNameInput.focus();
+          return;
+        }
+        if (wait.error === 'name') {
+          setInlineError(dom.nameError, 'Pick a name between 1 and 12 characters.');
+          return;
+        }
+        setInlineError(dom.nameError, 'The waitlist is full right now. Try again soon.');
+        return;
+      }
+
       if (result.error === 'already') {
         const latest = await backend.get(`rooms/${state.roomCode}`);
         if (latest) handleRoomSnapshot(latest);
@@ -538,6 +775,22 @@ async function joinRoom(event) {
       dom.joinRoomBtn.textContent =
         state.room?.status === 'lobby' ? 'Grab my card' : 'Joining closed';
     }
+  }
+}
+
+async function leaveWaitlist() {
+  if (!state.roomCode) return;
+  dom.leaveWaitlistBtn.disabled = true;
+  try {
+    await backend.leaveWaitlist(state.roomCode, state.playerId);
+    state.waitlisted = false;
+    state.waitlistPosition = 0;
+    showNameScreen();
+    setInlineError(dom.nameError, 'You left the waitlist.');
+  } catch {
+    showToast('Could not leave the waitlist. Try again.', 'error');
+  } finally {
+    dom.leaveWaitlistBtn.disabled = false;
   }
 }
 
@@ -693,12 +946,23 @@ function updateBingoButton(room, me) {
   }
 }
 
+function updatePlayerElapsed() {
+  if (!dom.playerElapsed) return;
+  const room = state.room;
+  const text = room?.startedAt ? formatElapsed(getElapsedMs(room, serverNow())) : '0:00';
+  if (text === state.elapsedText) return;
+  state.elapsedText = text;
+  dom.playerElapsed.textContent = text;
+}
+
 function renderGame(room, me) {
   renderDrawHeader(room);
   renderRoundLabel(room);
   renderCard(me.card, me.marks);
   renderFreeze(room);
   updateBingoButton(room, me);
+  updatePlayerElapsed();
+  if (state.boardSheetOpen) renderBoardSheet(room);
 
   const mode = normalizeMode(room.mode);
   const modeMeta = getModeMeta(mode);
@@ -713,6 +977,8 @@ function renderGame(room, me) {
     dom.cardInstruction.textContent = `Pattern mode · ${modeMeta.name}: tap called numbers as they appear.`;
   } else if (mode === 'blackout') {
     dom.cardInstruction.textContent = 'Blackout · fill the whole card to win.';
+  } else if (mode === 'normal') {
+    dom.cardInstruction.textContent = 'Normal · complete any one line to win.';
   } else {
     dom.cardInstruction.textContent = `Round ${room.round} · ${meta.name}: tap called numbers as they appear.`;
   }
@@ -810,7 +1076,9 @@ function renderFreeze(room) {
       message:
         mode === 'pattern'
           ? 'One pattern, one winner. Here’s the pattern that did it.'
-          : 'The first full-card BINGO ended the game.',
+          : mode === 'normal'
+            ? 'The first completed line ended the game.'
+            : 'The first full-card BINGO ended the game.',
       pattern: mode === 'pattern' ? room.pattern : null,
       waiting: true,
     });
@@ -964,6 +1232,7 @@ function handleNameInput() {
 
 function handleCodeSubmit(event) {
   event.preventDefault();
+  void requestFullscreenSafe();
   void resolveRoom(dom.joinCodeInput.value);
 }
 
@@ -972,8 +1241,11 @@ function handleChangeRoom() {
   state.room = null;
   state.lastRoom = null;
   state.joined = false;
+  state.waitlisted = false;
+  state.waitlistPosition = 0;
   state.roomCode = null;
   state.cleanupReason = null;
+  closeBoardSheet({ restoreFocus: false });
 
   const url = new URL(window.location.href);
   url.searchParams.delete('room');
@@ -989,9 +1261,13 @@ function bindEvents() {
   dom.codeForm.addEventListener('submit', handleCodeSubmit);
   dom.playerNameInput.addEventListener('input', handleNameInput);
   dom.nameForm.addEventListener('submit', (event) => {
+    void requestFullscreenSafe();
     void joinRoom(event);
   });
   dom.changeRoomBtn.addEventListener('click', handleChangeRoom);
+  dom.leaveWaitlistBtn.addEventListener('click', () => {
+    void leaveWaitlist();
+  });
   dom.bingoCard.addEventListener('click', (event) => {
     void handleCardTap(event);
   });
@@ -1003,6 +1279,9 @@ function bindEvents() {
 async function init() {
   state.playerId = getPlayerId();
   bindEvents();
+  setupBoardSheet();
+  state.fullscreenButton = setupFullscreenToggle();
+  window.setInterval(updatePlayerElapsed, 500);
 
   try {
     backend = await getBackend();
@@ -1013,6 +1292,7 @@ async function init() {
 
   // Re-read after auth so the Firebase anonymous uid becomes the player key.
   state.playerId = getPlayerId();
+  void syncServerClock();
 
   const requestedCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
   if (requestedCode.length === 5) {

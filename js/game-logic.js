@@ -38,7 +38,7 @@ export const ROUNDS = Object.freeze([
   }),
 ]);
 
-export const GAME_MODES = Object.freeze(['classic', 'blackout', 'pattern']);
+export const GAME_MODES = Object.freeze(['classic', 'normal', 'blackout', 'pattern']);
 export const DEFAULT_MODE = 'classic';
 
 export const MODE_META = Object.freeze({
@@ -48,6 +48,13 @@ export const MODE_META = Object.freeze({
     shortName: 'Classic',
     description: 'Three rounds: LINE, DOUBLE, then BLACKOUT.',
     rounds: 3,
+  }),
+  normal: Object.freeze({
+    id: 'normal',
+    name: 'Normal',
+    shortName: 'Normal',
+    description: 'One round. Complete any line to win.',
+    rounds: 1,
   }),
   blackout: Object.freeze({
     id: 'blackout',
@@ -132,6 +139,7 @@ export function isValidPattern(pattern) {
 
 export function getRoundName(mode, round) {
   const normalized = normalizeMode(mode);
+  if (normalized === 'normal') return 'LINE';
   if (normalized === 'blackout') return 'BLACKOUT';
   if (normalized === 'pattern') return 'PATTERN';
   return getRoundMeta(round).name;
@@ -309,6 +317,10 @@ export function checkWin({ mode = DEFAULT_MODE, round = 1, pattern = [], card, m
 
   if (normalized === 'classic') {
     return satisfiesRound(card, marks, round);
+  }
+
+  if (normalized === 'normal') {
+    return satisfiesRound(card, marks, 1);
   }
 
   if (normalized === 'blackout') {
