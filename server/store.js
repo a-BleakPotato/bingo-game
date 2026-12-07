@@ -322,7 +322,7 @@ export function createStore({
     const waitlistCount = Object.values(waitlist).filter((entry) => isPlainObject(entry)).length;
     // A room can only hold 50 people total across players + waitlist.
     if (count + waitlistCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
-    if (Object.values(players).some((player) => namesMatch(player.name, name))) {
+    if (Object.values(players).some((player) => isPlainObject(player) && namesMatch(player.name, name))) {
       return { ok: false, error: 'duplicate' };
     }
     if (
@@ -397,6 +397,31 @@ export function createStore({
     if (!isPlainObject(room.waitlist?.[playerId])) return { ok: true };
 
     publish(applySet(`rooms/${roomCode}/waitlist/${playerId}`, null));
+    return { ok: true };
+  }
+
+  function removePlayer(roomCode, playerId) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    const wasPlayer = isPlainObject(room.players?.[playerId]);
+    const wasWaitlisted = isPlainObject(room.waitlist?.[playerId]);
+    if (!wasPlayer && !wasWaitlisted) return { ok: true };
+
+    const updates = {};
+    if (wasPlayer) {
+      const remaining = Object.entries(room.players ?? {}).filter(
+        ([id, player]) => id !== playerId && isPlainObject(player),
+      ).length;
+      updates.playerCount = remaining;
+      updates[`players/${playerId}`] = null;
+      // Clear an active claim from the removed player so the game doesn't get stuck.
+      if (room.claim?.playerId === playerId) updates.claim = null;
+    }
+    if (wasWaitlisted) {
+      updates[`waitlist/${playerId}`] = null;
+    }
+
+    publish(applyMerge(`rooms/${roomCode}`, updates));
     return { ok: true };
   }
 
@@ -935,6 +960,7 @@ export function createStore({
     joinRoom,
     joinWaitlist,
     leaveWaitlist,
+    removePlayer,
     claimRound,
     drawBall,
     startAutoDraw,

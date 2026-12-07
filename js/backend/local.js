@@ -283,6 +283,25 @@ export function createLocalBackend() {
       request('joinWaitlist', { roomCode, playerId, name }),
     leaveWaitlist: (roomCode, playerId) =>
       request('leaveWaitlist', { roomCode, playerId }),
+    removePlayer: async (roomCode, playerId) => {
+      // Compose from generic primitives so this works even if the running local
+      // server predates the removePlayer action.
+      const room = await request('get', { path: `rooms/${roomCode}` });
+      if (!room) return { ok: false, error: 'missing' };
+      const wasPlayer = Boolean(room.players?.[playerId]);
+      const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+      if (!wasPlayer && !wasWaitlisted) return { ok: true };
+      const patch = {};
+      if (wasPlayer) {
+        patch[`players/${playerId}`] = null;
+        const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
+        patch.playerCount = remaining;
+        if (room.claim?.playerId === playerId) patch.claim = null;
+      }
+      if (wasWaitlisted) patch[`waitlist/${playerId}`] = null;
+      await request('update', { path: `rooms/${roomCode}`, value: patch });
+      return { ok: true };
+    },
     claimRound: (roomCode, playerId, round) =>
       request('claimRound', { roomCode, playerId, round }),
     drawBall: (roomCode, number, intervalSec) =>

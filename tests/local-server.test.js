@@ -839,3 +839,62 @@ test('simultaneous joins stop at exactly the shared player cap', async () => {
     await server.close();
   }
 });
+
+
+test('removePlayer removes a joined player, frees capacity, and is idempotent', () => {
+  const store = createStore();
+  store.createRoom('KICK1', lobbyRoom());
+
+  for (let index = 0; index < MAX_PLAYERS; index += 1) {
+    const result = store.joinRoom(
+      'KICK1',
+      `player-${index}`,
+      `Player${index + 1}`,
+      generateCard(seededRng(5000 + index)),
+    );
+    assert.equal(result.ok, true);
+  }
+  assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS);
+  assert.deepEqual(
+    store.joinRoom('KICK1', 'late', 'Late', generateCard(seededRng(9999))),
+    { ok: false, error: 'full' },
+  );
+
+  assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
+  assert.equal(store.read('rooms/KICK1/players/player-0'), null);
+  assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS - 1);
+
+  const rejoin = store.joinRoom('KICK1', 'late', 'Late', generateCard(seededRng(9999)));
+  assert.equal(rejoin.ok, true);
+  assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS);
+
+  assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
+  assert.deepEqual(store.removePlayer('NOPE1', 'player-0'), { ok: false, error: 'missing' });
+});
+
+test('removePlayer clears an active claim owned by the removed player', () => {
+  const store = createStore();
+  addClaimReadyRoom(store, 'KICK2');
+  store.merge('rooms/KICK2', {
+    claim: { playerId: 'alice', name: 'Alice', round: 1, claimedAt: 123 },
+  });
+
+  assert.deepEqual(store.removePlayer('KICK2', 'alice'), { ok: true });
+  assert.equal(store.read('rooms/KICK2/players/alice'), null);
+  assert.equal(store.read('rooms/KICK2/claim'), null);
+  assert.equal(store.read('rooms/KICK2/playerCount'), 1);
+});
+
+test('removePlayer can remove a waitlisted entry without touching players', () => {
+  const store = createStore();
+  store.createRoom('KICK3', lobbyRoom());
+  store.joinRoom('KICK3', 'p1', 'Hosty', generateCard(seededRng(1)));
+  store.merge('rooms/KICK3', {
+    waitlist: { w1: { name: 'Waiting', joinedAt: 10 } },
+  });
+
+  assert.deepEqual(store.removePlayer('KICK3', 'w1'), { ok: true });
+  assert.equal(store.read('rooms/KICK3/waitlist/w1'), null);
+  assert.equal(store.read('rooms/KICK3/playerCount'), 1);
+  assert.equal(store.read('rooms/KICK3/players/p1/name'), 'Hosty');
+});

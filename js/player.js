@@ -46,6 +46,7 @@ const dom = {
   waitlistPosition: $('waitlistPosition'),
   waitlistNote: $('waitlistNote'),
   leaveWaitlistBtn: $('leaveWaitlistBtn'),
+  leaveRoomBtn: $('leaveRoomBtn'),
   gameScreen: $('gameScreen'),
   playerDrawHeader: $('playerDrawHeader'),
   playerElapsed: $('playerElapsed'),
@@ -197,14 +198,19 @@ function setInlineError(element, message) {
   element.hidden = false;
 }
 
+function updateLeaveButton() {
+  if (!dom.leaveRoomBtn) return;
+  const show = state.screen === 'name' || state.screen === 'waitlist' || state.screen === 'game';
+  dom.leaveRoomBtn.hidden = !show;
+  dom.leaveRoomBtn.textContent = state.screen === 'game' ? 'Leave room' : 'Leave';
+}
+
 function hideAllScreens() {
   dom.codeScreen.hidden = true;
   dom.nameScreen.hidden = true;
   dom.waitlistScreen.hidden = true;
   dom.gameScreen.hidden = true;
   dom.closedScreen.hidden = true;
-  dom.bingoDock.hidden = true;
-  closeBoardSheet({ restoreFocus: false });
 }
 
 function hideFreeze() {
@@ -215,6 +221,14 @@ function hideFreeze() {
   dom.playerFinishPattern.hidden = true;
   dom.playerFinishPatternGrid.replaceChildren();
   dom.playerWaitingNote.hidden = true;
+}
+
+function resetDrawHeader() {
+  if (dom.drawCurrentLetter) dom.drawCurrentLetter.textContent = '?';
+  if (dom.drawCurrentNumber) dom.drawCurrentNumber.textContent = '--';
+  if (dom.drawCurrentBall) dom.drawCurrentBall.classList.remove('is-fresh');
+  if (dom.drawHistory) dom.drawHistory.replaceChildren();
+  if (dom.drawWaiting) dom.drawWaiting.hidden = false;
 }
 
 function renderMiniPattern(container, pattern) {
@@ -242,6 +256,7 @@ function showCodeScreen({ message = '' } = {}) {
   dom.joinCodeInput.disabled = false;
   codeSubmitButton.disabled = false;
   codeSubmitButton.textContent = 'Find my room';
+  updateLeaveButton();
 }
 
 function showNameScreen() {
@@ -256,6 +271,7 @@ function showNameScreen() {
   dom.joinRoomBtn.textContent = 'Grab my card';
   dom.nameCounter.textContent = String(normalizeName(dom.playerNameInput.value).length);
   window.setTimeout(() => dom.playerNameInput.focus({ preventScroll: true }), 80);
+  updateLeaveButton();
 }
 
 function showWaitlistScreen({ position = 0, note = '' } = {}) {
@@ -272,6 +288,7 @@ function showWaitlistScreen({ position = 0, note = '' } = {}) {
       ? 'Keep this page open. A seat opens up as soon as someone leaves.'
       : 'The game is running. You’ll be seated automatically when the room returns to the lobby.');
   dom.waitlistScreen.hidden = false;
+  updateLeaveButton();
 }
 
 function setupBoardSheet() {
@@ -395,6 +412,7 @@ function showGameScreen() {
   state.screen = 'game';
   state.joined = true;
   dom.gameScreen.hidden = false;
+  updateLeaveButton();
 }
 
 function showClosedScreen(message = ROOM_CLOSED_MESSAGE) {
@@ -409,6 +427,7 @@ function showClosedScreen(message = ROOM_CLOSED_MESSAGE) {
       : 'The host closed the room. Thanks for playing!';
   dom.closedScreen.hidden = false;
   dom.playerLive.textContent = message;
+  updateLeaveButton();
 }
 
 function detachRoomListeners() {
@@ -494,7 +513,12 @@ function returnToLanding(message) {
 
 function handleRoomGone() {
   const last = state.lastRoom;
-  const wasJoined = state.joined;
+  const wasInRoom =
+    state.joined ||
+    state.waitlisted ||
+    state.screen === 'game' ||
+    state.screen === 'waitlist' ||
+    state.screen === 'name';
   const inferred = last?.hostDisconnectedAt ? HOST_LEFT_MESSAGE : ROOM_CLOSED_MESSAGE;
   const message = state.cleanupReason || inferred;
 
@@ -503,10 +527,13 @@ function handleRoomGone() {
   state.room = null;
   state.lastRoom = null;
   state.cleanupReason = null;
+  state.joined = false;
+  state.waitlisted = false;
+  state.waitlistPosition = 0;
+  state.card = [];
+  state.marks = {};
 
-  if (wasJoined) {
-    // The room is gone for good. Clear the room-scoped state and send the
-    // player back to the landing page with the reason.
+  if (wasInRoom) {
     returnToLanding(message);
     return;
   }
@@ -643,9 +670,16 @@ function handleRoomSnapshot(room) {
     if (enteringGame) showGameScreen();
     renderGame(room, me);
   } else {
-    if (state.joined) {
+    if (state.joined || state.screen === 'game') {
       detachRoomListeners();
-      showClosedScreen('You are no longer in this room.');
+      state.joined = false;
+      state.waitlisted = false;
+      state.room = null;
+      state.lastRoom = null;
+      state.card = [];
+      state.marks = {};
+      resetDrawHeader();
+      showCodeScreen({ message: 'You were removed from this room.' });
       return;
     }
 
@@ -830,6 +864,55 @@ async function leaveWaitlist() {
     showToast('Could not leave the waitlist. Try again.', 'error');
   } finally {
     dom.leaveWaitlistBtn.disabled = false;
+  }
+}
+
+async function leaveRoom() {
+  if (!state.roomCode) {
+    showCodeScreen();
+    return;
+  }
+
+  if (state.screen === 'waitlist') {
+    await leaveWaitlist();
+    return;
+  }
+
+  if (state.screen === 'name') {
+    detachRoomListeners();
+    state.room = null;
+    state.lastRoom = null;
+    state.waitlisted = false;
+    state.joined = false;
+    showCodeScreen({ message: 'You left this room.' });
+    return;
+  }
+
+  if (state.screen !== 'game') return;
+  if (dom.leaveRoomBtn) {
+    dom.leaveRoomBtn.disabled = true;
+    dom.leaveRoomBtn.textContent = 'Leaving?';
+  }
+
+  try {
+    await backend.removePlayer(state.roomCode, state.playerId);
+  } catch {
+    // Best effort: local UI still leaves the room.
+  } finally {
+    detachRoomListeners();
+    state.room = null;
+    state.lastRoom = null;
+    state.joined = false;
+    state.waitlisted = false;
+    state.waitlistPosition = 0;
+    state.card = [];
+    state.marks = {};
+    resetDrawHeader();
+    if (dom.leaveRoomBtn) {
+      dom.leaveRoomBtn.disabled = false;
+      dom.leaveRoomBtn.textContent = 'Leave room';
+    }
+    showCodeScreen({ message: 'You left the room.' });
   }
 }
 
@@ -1306,6 +1389,9 @@ function bindEvents() {
   dom.changeRoomBtn.addEventListener('click', handleChangeRoom);
   dom.leaveWaitlistBtn.addEventListener('click', () => {
     void leaveWaitlist();
+  });
+  dom.leaveRoomBtn?.addEventListener('click', () => {
+    void leaveRoom();
   });
   dom.bingoCard.addEventListener('click', (event) => {
     void handleCardTap(event);

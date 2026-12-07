@@ -1,5 +1,6 @@
 body.player-page {
-  overflow-x: hidden;
+  overflow: hidden;
+  overscroll-behavior: none;
   background:
     radial-gradient(circle at 15% 2%, rgba(255, 79, 134, 0.24), transparent 23rem),
     radial-gradient(circle at 92% 16%, rgba(114, 103, 255, 0.25), transparent 23rem),
@@ -34,11 +35,64 @@ body.player-page::before {
 }
 
 .player-shell {
+  height: 100dvh;
   min-height: 100dvh;
+  overflow: hidden;
 }
 
 .player-main {
+  height: 100dvh;
   min-height: 100dvh;
+  overflow: hidden;
+  position: relative;
+}
+
+.player-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: min(100% - 20px, 760px);
+  min-height: 44px;
+  margin: 0 auto;
+  padding: max(0.55rem, env(safe-area-inset-top)) 0 0.2rem;
+  pointer-events: none;
+}
+
+.player-topbar > * {
+  pointer-events: auto;
+}
+
+.player-topbar-spacer {
+  flex: 1;
+}
+
+.player-leave-btn {
+  min-height: 36px;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(15, 17, 38, 0.42);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.player-leave-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--cream);
+}
+
+.player-leave-btn:disabled {
+  opacity: 0.65;
+  cursor: progress;
 }
 
 .player-screen {
@@ -147,6 +201,22 @@ body.player-page::before {
   text-underline-offset: 3px;
 }
 
+
+
+.player-home-link {
+  display: inline-block;
+  margin-top: 0.9rem;
+  color: rgba(23, 26, 58, 0.62);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.player-home-link:hover {
+  color: var(--ink);
+}
 .text-link:hover {
   color: var(--ink);
 }

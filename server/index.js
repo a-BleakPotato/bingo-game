@@ -205,6 +205,10 @@ export function createGameServer({
             sendResult(ws, id, store.leaveWaitlist(message.roomCode, message.playerId));
             break;
           }
+          case 'removePlayer': {
+            sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId));
+            break;
+          }
           case 'claimRound': {
             sendResult(
               ws,

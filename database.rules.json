@@ -21,8 +21,8 @@
         },
         "players": {
           "$playerId": {
-            ".write": "auth != null && $playerId === auth.uid && !data.exists() && data.parent().parent().child('status').val() === 'lobby'",
-            ".validate": "newData.hasChildren(['name', 'card']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12",
+            ".write": "auth != null && (($playerId === auth.uid && !data.exists() && data.parent().parent().child('status').val() === 'lobby') || ($playerId === auth.uid && data.exists() && !newData.exists()) || (data.exists() && !newData.exists() && data.parent().parent().child('hostId').val() === auth.uid))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'card']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12)",
             "marks": {
               ".write": "auth != null && $playerId === auth.uid",
               "$number": {
@@ -39,7 +39,7 @@
           }
         },
         "claim": {
-          ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('playerId').val() === auth.uid) || (data.exists() && !newData.exists() && data.parent().child('hostId').val() === auth.uid))",
+          ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('playerId').val() === auth.uid) || (data.exists() && !newData.exists() && data.parent().child('hostId').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('playerId').val() === auth.uid))",
           ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round']) && newData.child('playerId').val() === auth.uid)"
         }
       }

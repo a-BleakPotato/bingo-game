@@ -17,6 +17,10 @@
     </div>
     <div class="player-shell">
       <main class="player-main">
+        <div class="player-topbar" id="playerTopbar">
+          <span class="player-topbar-spacer" aria-hidden="true"></span>
+          <button class="player-leave-btn" id="leaveRoomBtn" type="button" hidden>Leave room</button>
+        </div>
         <section class="player-screen code-screen" id="codeScreen">
           <div class="screen-brand brand">
             <span class="brand-mark" aria-hidden="true">B</span>
@@ -47,6 +51,7 @@
               <p class="form-error" id="codeError" role="alert" hidden></p>
               <button class="btn btn-primary player-submit" type="submit">Find my room</button>
             </form>
+            <a class="text-link player-home-link" href="/">Back to landing page</a>
           </div>
           <p class="screen-footnote">Same Wi-Fi as the host screen · No sign-in</p>
         </section>

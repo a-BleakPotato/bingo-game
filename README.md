@@ -173,7 +173,7 @@ A room holds at most 50 people total. The waitlist is not a separate fixed-size 
 - Waitlist entries live at `waitlist/{PLAYER_ID}` with `{ name, joinedAt }`. Names must be unique across both seated players and the waitlist.
 - The player can leave the waitlist at any time, which frees that seat for someone else.
 - When the room returns to the lobby (**Restart game** / **Start Another Game**), every waitlisted player is promoted in `joinedAt` order into seats and receives a fresh card automatically (no leftovers, because total capacity was never exceeded). The promotion happens in the same atomic reset as the player re-cards.
-- The host player list shows a live summary like **Players 20/50 - Waitlist 5 - 25 seats open**.
+- The host player list shows a live summary like **Players 20/50 - Waitlist 5 - 25 seats open**. Each joined player has a host-only **Kick** control (removing them frees a seat and clears any active claim they made).
 - The player identity persists in `localStorage` (`bingoNight.playerId` or the Firebase anonymous uid), so refreshing keeps the same place in line.
 - Waitlisted players never keep an abandoned room alive; only the host's presence does.
 - Both backends enforce the rule atomically (local store and Firebase transaction/rules) so two simultaneous joins cannot push the room past 50.
@@ -484,7 +484,7 @@ Only relevant for `npm run dev:firebase`:
 3. **The host browser still runs the game loop.** It owns the draw pool, auto-draw clock, and pause state. The local server is authoritative for joins and BINGO claims, and Firebase mode mirrors that behavior with transactions.
 4. **One host per room.** In local mode the host identity is a `localStorage` value (`bingoNight.hostId`); in Firebase mode it is the anonymous Auth uid so the rules can prove ownership.
 5. **One player identity per browser.** In local mode players use `bingoNight.playerId` in `localStorage`; in Firebase mode they use their anonymous Auth uid. Clearing storage or using a private window creates a new identity and a new card.
-6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. There is no kick or leave flow; a closed player tab leaves their entry in the room.
+6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. The host can remove a player with the **Kick** button on their nameplate. Players can leave with the **Leave** button at the top of their screen; a tab closed without leaving may still remain until the host removes them.
 7. **Five active rooms.** Room creation is atomic, so simultaneous creates can never exceed five. Closing a room or letting it go stale frees the slot.
 8. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
 9. **Normal, Blackout, and Pattern modes are single-round games.** Their first valid claim finishes the game; there is no second round.

@@ -292,6 +292,31 @@ export async function createFirebaseBackend() {
     return { ok: true };
   }
 
+  async function removePlayer(roomCode, playerId) {
+    const roomSnap = await get(ref(db, `rooms/${roomCode}`));
+    if (!roomSnap.exists()) return { ok: false, error: 'missing' };
+    const room = roomSnap.val() ?? {};
+    const wasPlayer = Boolean(room.players?.[playerId]);
+    const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+    if (!wasPlayer && !wasWaitlisted) return { ok: true };
+
+    const updates = {};
+    if (wasPlayer) {
+      updates[`rooms/${roomCode}/players/${playerId}`] = null;
+      const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
+      updates[`rooms/${roomCode}/playerCount`] = remaining;
+      if (room.claim?.playerId === playerId) {
+        updates[`rooms/${roomCode}/claim`] = null;
+      }
+    }
+    if (wasWaitlisted) {
+      updates[`rooms/${roomCode}/waitlist/${playerId}`] = null;
+    }
+
+    await updateAt(ref(db), updates);
+    return { ok: true };
+  }
+
   async function claimRound(roomCode, playerId, round) {
     // Players cannot write room status/timer under the rules. They only post a
     // claim; the host validates it and owns the status transition. Full
@@ -1095,6 +1120,7 @@ export async function createFirebaseBackend() {
     joinRoom,
     joinWaitlist,
     leaveWaitlist,
+    removePlayer,
     claimRound,
     drawBall,
     startAutoDraw,

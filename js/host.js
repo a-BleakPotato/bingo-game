@@ -167,6 +167,7 @@ const state = {
   gameNumber: null,
   playerRenderKey: '',
   historyRenderKey: '',
+  kickingPlayerId: null,
   boardCells: new Map(),
   patternButtons: [],
   modeDraft: null,
@@ -923,11 +924,15 @@ function renderPlayers(room) {
       const name = document.createElement('span');
       name.className = 'player-name';
       name.textContent = normalizeName(player.name) || 'Player';
-      const ready = document.createElement('span');
-      ready.className = 'player-ready';
-      ready.textContent = 'Ready';
-      ready.title = id;
-      row.append(avatar, name, ready);
+      const kick = document.createElement('button');
+      kick.type = 'button';
+      kick.className = 'player-kick';
+      kick.dataset.kickPlayer = id;
+      kick.dataset.kickName = normalizeName(player.name) || 'Player';
+      kick.textContent = state.kickingPlayerId === id ? 'Kicking?' : 'Kick';
+      kick.disabled = state.kickingPlayerId === id;
+      kick.setAttribute('aria-label', `Kick ${normalizeName(player.name) || 'player'}`);
+      row.append(avatar, name, kick);
       target.append(row);
     });
   }
@@ -1757,6 +1762,39 @@ async function rejectClaim(room, reason) {
   showToast(`${reason} The round continues.`, 'error');
 }
 
+async function handleKickPlayer(playerId, name) {
+  if (!state.roomCode || !playerId || state.kickingPlayerId) return;
+  const label = normalizeName(name) || 'this player';
+  const confirmed = await askConfirm({
+    title: 'Kick this player?',
+    message: `${label} will be removed from the room and their card will be cleared. They can rejoin only while the room is still open.`,
+    confirmLabel: 'Kick player',
+    cancelLabel: 'Keep player',
+    tone: 'danger',
+  });
+  if (!confirmed) return;
+
+  state.kickingPlayerId = playerId;
+  state.playerRenderKey = '';
+  renderPlayers(state.room ?? {});
+
+  try {
+    const result = await backend.removePlayer(state.roomCode, playerId);
+    if (result?.ok === false) {
+      showToast('Could not kick that player. Try again.', 'error');
+      return;
+    }
+    showToast(`${label} was removed.`, 'info');
+  } catch (error) {
+    console.error('[host] Could not kick player', error);
+    showToast('Could not kick that player. Try again.', 'error');
+  } finally {
+    state.kickingPlayerId = null;
+    state.playerRenderKey = '';
+    if (state.room) renderPlayers(state.room);
+  }
+}
+
 async function closeRoom() {
   if (state.closing) return;
   state.closing = true;
@@ -1773,6 +1811,25 @@ async function closeRoom() {
   }
 
   window.location.replace('/');
+}
+
+function askConfirm(options) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    state.confirmModal?.open({
+      ...options,
+      onConfirm: () => {
+        state.confirmModal?.close({ restored: false });
+        finish(true);
+      },
+      onCancel: () => finish(false),
+    });
+  });
 }
 
 function requestCloseRoom() {
@@ -1979,6 +2036,14 @@ function bindEvents() {
   });
   dom.closeRoomBtn.addEventListener('click', requestCloseRoom);
   dom.overlayCloseBtn.addEventListener('click', requestCloseRoom);
+
+  const handlePlayerListClick = (event) => {
+    const button = event.target.closest('[data-kick-player]');
+    if (!button) return;
+    void handleKickPlayer(button.dataset.kickPlayer, button.dataset.kickName);
+  };
+  dom.playerList.addEventListener('click', handlePlayerListClick);
+  dom.lobbyPlayerList?.addEventListener('click', handlePlayerListClick);
   document.addEventListener('keydown', handleShortcutKeydown);
 }
 
