@@ -13,9 +13,11 @@ import {
 import { getAuth, signInAnonymously } from 'firebase/auth';
 import {
   ROUNDS,
+  generateCard,
   isGameComplete,
   isValidCard,
   isValidPattern,
+  isValidPlayerName,
   namesMatch,
   normalizeMode,
   normalizeName,
@@ -23,15 +25,17 @@ import {
   numberToLetter,
   validateClaim,
 } from '../game-logic.js';
-import { HOST_GRACE_MS, MAX_PLAYERS, MAX_ROOMS, isRoomStale } from '../limits.js';
+import {
+  HOST_GRACE_MS,
+  MAX_PLAYERS,
+  MAX_ROOMS,
+  clampIntervalSec,
+  isRoomStale,
+} from '../limits.js';
 import { EMULATOR_PORT, USE_EMULATOR, app, db } from './firebase-config.js';
 import { getClaimKey } from './claim-key.js';
 
 const ALL_NUMBERS = 75;
-
-function clampInterval(value) {
-  return Math.min(15, Math.max(10, Math.round(Number(value) || 12)));
-}
 
 /**
  * Firebase Realtime Database backend. Loaded only when VITE_BACKEND=firebase.
@@ -122,6 +126,7 @@ export async function createFirebaseBackend() {
   }
 
   async function joinRoom(roomCode, playerId, name, card) {
+    if (!isValidPlayerName(name)) return { ok: false, error: 'name' };
     if (!isValidCard(card)) return { ok: false, error: 'card' };
 
     const room = await getPath(`rooms/${roomCode}`);
@@ -130,9 +135,19 @@ export async function createFirebaseBackend() {
     if (room.status !== 'lobby') return { ok: false, error: 'started' };
 
     const players = room.players ?? {};
+    const waitlist = room.waitlist ?? {};
     const startingCount = Number(room.playerCount ?? Object.keys(players).length);
-    if (startingCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
+    const waitlistCount = Object.values(waitlist).filter((entry) => entry && typeof entry === 'object').length;
+    // A room can only hold 50 people total across players + waitlist.
+    if (startingCount + waitlistCount >= MAX_PLAYERS) return { ok: false, error: 'full' };
     if (Object.values(players).some((player) => namesMatch(player.name, name))) {
+      return { ok: false, error: 'duplicate' };
+    }
+    if (
+      Object.entries(waitlist).some(
+        ([id, entry]) => id !== playerId && entry && typeof entry === 'object' && namesMatch(entry.name, name),
+      )
+    ) {
       return { ok: false, error: 'duplicate' };
     }
 
@@ -158,12 +173,27 @@ export async function createFirebaseBackend() {
     if (!result.committed) return { ok: false, error: failure ?? 'full' };
 
     try {
+      // Re-check total capacity after reserving the seat. This closes the race
+      // where a waitlist entry landed between our snapshot and the playerCount tx.
+      const latest = await getPath(`rooms/${roomCode}`);
+      const latestWaitlistCount = Object.values(latest?.waitlist ?? {}).filter((entry) => entry && typeof entry === 'object').length;
+      const latestCount = Number(latest?.playerCount ?? startingCount + 1);
+      if (latestCount + latestWaitlistCount > MAX_PLAYERS) {
+        await runTransaction(
+          countRef,
+          (current) => Math.max(0, Number(current ?? 1) - 1),
+          { applyLocally: false },
+        ).catch(() => {});
+        return { ok: false, error: 'full' };
+      }
+
       await setAt(ref(db, `rooms/${roomCode}/players/${playerId}`), {
         name: normalizeName(name),
         joinedAt: serverNow(),
         card,
         marks: { 0: true },
       });
+      await removeAt(ref(db, `rooms/${roomCode}/waitlist/${playerId}`)).catch(() => {});
     } catch (error) {
       await runTransaction(
         countRef,
@@ -173,6 +203,117 @@ export async function createFirebaseBackend() {
       throw error;
     }
 
+    return { ok: true };
+  }
+
+  function waitlistPosition(waitlist, playerId) {
+    const entries = Object.entries(waitlist ?? {})
+      .filter(([, entry]) => entry && typeof entry === 'object')
+      .sort(
+        ([aId, a], [bId, b]) =>
+          Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) ||
+          String(aId).localeCompare(String(bId)),
+      );
+    const index = entries.findIndex(([id]) => id === playerId);
+    return index < 0 ? null : index + 1;
+  }
+
+  async function joinWaitlist(roomCode, playerId, name) {
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.players?.[playerId]) return { ok: false, error: 'already' };
+    if (!isValidPlayerName(name)) return { ok: false, error: 'name' };
+
+    const existing = room.waitlist?.[playerId];
+    if (existing && typeof existing === 'object') {
+      return { ok: true, position: waitlistPosition(room.waitlist, playerId) };
+    }
+    if (Object.values(room.players ?? {}).some((player) => namesMatch(player.name, name))) {
+      return { ok: false, error: 'duplicate' };
+    }
+
+    let failure = null;
+    let position = null;
+    const result = await runTransaction(
+      ref(db, `rooms/${roomCode}/waitlist`),
+      (current) => {
+        const raw = current && typeof current === 'object' ? current : {};
+        if (raw[playerId] && typeof raw[playerId] === 'object') {
+          position = waitlistPosition(raw, playerId);
+          return raw;
+        }
+
+        const entries = Object.entries(raw).filter(
+          ([, entry]) => entry && typeof entry === 'object',
+        );
+        const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+        // Waitlist capacity is the remaining open seats: players + waitlist <= MAX_PLAYERS.
+        if (playerCount + entries.length >= MAX_PLAYERS) {
+          failure = 'full';
+          return;
+        }
+        if (
+          entries.some(([id, entry]) => id !== playerId && namesMatch(entry.name, name))
+        ) {
+          failure = 'duplicate';
+          return;
+        }
+
+        const next = {
+          ...raw,
+          [playerId]: { name: normalizeName(name), joinedAt: serverNow() },
+        };
+        position = waitlistPosition(next, playerId);
+        return next;
+      },
+      { applyLocally: false },
+    );
+
+    if (!result.committed) return { ok: false, error: failure ?? 'failed' };
+
+    // Close the race where a player joined between our read and the waitlist tx.
+    const latest = await getPath(`rooms/${roomCode}`);
+    const latestPlayerCount = Number(latest?.playerCount ?? Object.keys(latest?.players ?? {}).length);
+    const latestWaitlist = latest?.waitlist ?? {};
+    const latestWaitlistCount = Object.values(latestWaitlist).filter((entry) => entry && typeof entry === 'object').length;
+    if (latestPlayerCount + latestWaitlistCount > MAX_PLAYERS) {
+      await removeAt(ref(db, `rooms/${roomCode}/waitlist/${playerId}`)).catch(() => {});
+      return { ok: false, error: 'full' };
+    }
+
+    if (position === null) {
+      position = waitlistPosition(result.snapshot?.val() ?? latestWaitlist, playerId);
+    }
+    return { ok: true, position };
+  }
+
+  async function leaveWaitlist(roomCode, playerId) {
+    await removeAt(ref(db, `rooms/${roomCode}/waitlist/${playerId}`)).catch(() => {});
+    return { ok: true };
+  }
+
+  async function removePlayer(roomCode, playerId) {
+    const roomSnap = await get(ref(db, `rooms/${roomCode}`));
+    if (!roomSnap.exists()) return { ok: false, error: 'missing' };
+    const room = roomSnap.val() ?? {};
+    const wasPlayer = Boolean(room.players?.[playerId]);
+    const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+    if (!wasPlayer && !wasWaitlisted) return { ok: true };
+
+    const updates = {};
+    if (wasPlayer) {
+      updates[`rooms/${roomCode}/players/${playerId}`] = null;
+      const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
+      updates[`rooms/${roomCode}/playerCount`] = remaining;
+      if (room.claim?.playerId === playerId) {
+        updates[`rooms/${roomCode}/claim`] = null;
+      }
+    }
+    if (wasWaitlisted) {
+      updates[`rooms/${roomCode}/waitlist/${playerId}`] = null;
+    }
+
+    await updateAt(ref(db), updates);
     return { ok: true };
   }
 
@@ -310,7 +451,8 @@ export async function createFirebaseBackend() {
           return;
         }
 
-        const seconds = clampInterval(intervalSec);
+        const seconds = clampIntervalSec(intervalSec);
+        const timestamp = serverNow();
         const nextDrawn = [...drawn, number];
         const autoRunning =
           current.drawMode === 'auto' &&
@@ -324,7 +466,8 @@ export async function createFirebaseBackend() {
           timer: {
             ...(current.timer ?? {}),
             intervalSec: seconds,
-            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
+            lastDrawAt: timestamp,
+            nextDrawAt: autoRunning ? timestamp + seconds * 1000 : null,
             pausedRemainingMs: 0,
           },
         };
@@ -368,7 +511,8 @@ export async function createFirebaseBackend() {
           return;
         }
 
-        const seconds = clampInterval(intervalSec);
+        const seconds = clampIntervalSec(intervalSec);
+        const timestamp = serverNow();
         const nextDrawn = [...drawn, number];
         const autoRunning = nextDrawn.length < ALL_NUMBERS;
         return {
@@ -379,7 +523,8 @@ export async function createFirebaseBackend() {
           timer: {
             ...(current.timer ?? {}),
             intervalSec: seconds,
-            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
+            lastDrawAt: timestamp,
+            nextDrawAt: autoRunning ? timestamp + seconds * 1000 : null,
             pausedRemainingMs: 0,
           },
         };
@@ -448,8 +593,13 @@ export async function createFirebaseBackend() {
           pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
           claim: null,
           autoRunning: false,
+          startedAt: serverNow(),
+          pausedAt: null,
+          pausedTotalMs: 0,
+          finishedAt: null,
           timer: {
             ...(current.timer ?? {}),
+            lastDrawAt: null,
             nextDrawAt: null,
             pausedRemainingMs: 0,
           },
@@ -485,7 +635,7 @@ export async function createFirebaseBackend() {
           return;
         }
 
-        const seconds = clampInterval(intervalSec ?? current.timer?.intervalSec);
+        const seconds = clampIntervalSec(intervalSec ?? current.timer?.intervalSec);
         const drawn = Array.isArray(current.drawn) ? current.drawn : [];
         const isAuto = current.drawMode === 'auto';
         let nextDrawn = drawn;
@@ -503,6 +653,7 @@ export async function createFirebaseBackend() {
         }
 
         const autoRunning = isAuto && nextDrawn.length < ALL_NUMBERS;
+        const timestamp = serverNow();
         nextRound = Number(current.round) + 1;
         return {
           ...current,
@@ -515,8 +666,10 @@ export async function createFirebaseBackend() {
           timer: {
             ...(current.timer ?? {}),
             intervalSec: seconds,
+            lastDrawAt:
+              nextDrawn.length > drawn.length ? timestamp : current.timer?.lastDrawAt ?? null,
             pausedRemainingMs: 0,
-            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
+            nextDrawAt: autoRunning ? timestamp + seconds * 1000 : null,
           },
         };
       },
@@ -553,6 +706,7 @@ export async function createFirebaseBackend() {
           return {
             ...current,
             status: 'paused',
+            pausedAt: serverNow(),
             timer: {
               ...(current.timer ?? {}),
               nextDrawAt: null,
@@ -567,15 +721,19 @@ export async function createFirebaseBackend() {
         }
         const autoRunning = current.drawMode === 'auto' && current.autoRunning === true;
         const remaining = Number(current.timer?.pausedRemainingMs);
-        const seconds = clampInterval(current.timer?.intervalSec);
+        const seconds = clampIntervalSec(current.timer?.intervalSec);
         const resumeAt = autoRunning
           ? serverNow() +
             (Number.isFinite(remaining) && remaining > 0 ? remaining : seconds * 1000)
           : null;
+        const pausedAt = Number(current.pausedAt);
+        const pausedFor = Number.isFinite(pausedAt) ? Math.max(0, serverNow() - pausedAt) : 0;
         nextStatus = 'playing';
         return {
           ...current,
           status: 'playing',
+          pausedAt: null,
+          pausedTotalMs: Math.max(0, Number(current.pausedTotalMs) || 0) + pausedFor,
           timer: {
             ...(current.timer ?? {}),
             nextDrawAt: resumeAt,
@@ -592,6 +750,7 @@ export async function createFirebaseBackend() {
 
   async function setIntervalSetting(roomCode, intervalSec) {
     let failure = null;
+    const seconds = clampIntervalSec(intervalSec);
     const result = await runTransaction(
       roomRef(roomCode),
       (current) => {
@@ -599,32 +758,26 @@ export async function createFirebaseBackend() {
           failure = 'missing';
           return;
         }
-        const seconds = clampInterval(intervalSec);
         const autoRunning = current.drawMode === 'auto' && current.autoRunning === true;
         const timer = {
           ...(current.timer ?? {}),
           intervalSec: seconds,
         };
-        if (
-          current.status === 'playing' &&
-          autoRunning &&
-          Number.isFinite(Number(timer.nextDrawAt))
-        ) {
-          timer.nextDrawAt = serverNow() + seconds * 1000;
+        if (current.status === 'playing' && autoRunning) {
+          const lastDrawAt = Number(timer.lastDrawAt);
+          const anchor =
+            Number.isFinite(lastDrawAt) && lastDrawAt > 0 ? lastDrawAt : serverNow();
+          timer.nextDrawAt = Math.max(anchor + seconds * 1000, serverNow());
         }
-        if (
-          current.status === 'paused' &&
-          autoRunning &&
-          Number.isFinite(Number(timer.pausedRemainingMs))
-        ) {
-          timer.pausedRemainingMs = Math.min(Number(timer.pausedRemainingMs), seconds * 1000);
+        if (current.status === 'paused' && autoRunning) {
+          timer.pausedRemainingMs = seconds * 1000;
         }
         return { ...current, timer };
       },
       { applyLocally: false },
     );
 
-    if (result.committed) return { ok: true };
+    if (result.committed) return { ok: true, intervalSec: seconds };
     return { ok: false, error: failure ?? 'failed' };
   }
 
@@ -685,6 +838,7 @@ export async function createFirebaseBackend() {
           },
           status: finished ? 'finished' : 'roundOver',
           autoRunning: false,
+          finishedAt: finished ? serverNow() : null,
           timer: {
             ...(current.timer ?? {}),
             nextDrawAt: null,
@@ -713,9 +867,10 @@ export async function createFirebaseBackend() {
           return;
         }
 
-        const seconds = clampInterval(intervalSec);
+        const seconds = clampIntervalSec(intervalSec);
         const autoRunning =
           current.drawMode === 'auto' && current.claim.wasAutoRunning === true;
+        const timestamp = serverNow();
         return {
           ...current,
           claim: null,
@@ -723,7 +878,9 @@ export async function createFirebaseBackend() {
           autoRunning,
           timer: {
             ...(current.timer ?? {}),
-            nextDrawAt: autoRunning ? serverNow() + seconds * 1000 : null,
+            intervalSec: seconds,
+            lastDrawAt: timestamp,
+            nextDrawAt: autoRunning ? timestamp + seconds * 1000 : null,
             pausedRemainingMs: 0,
           },
         };
@@ -754,6 +911,81 @@ export async function createFirebaseBackend() {
     );
 
     if (result.committed) return { ok: true };
+    return { ok: false, error: failure ?? 'failed' };
+  }
+
+  async function restartGame(roomCode) {
+    let failure = null;
+    let nextGameNumber = null;
+    const result = await runTransaction(
+      roomRef(roomCode),
+      (current) => {
+        if (!current) {
+          failure = 'missing';
+          return;
+        }
+
+        const timestamp = serverNow();
+        const players = { ...(current.players ?? {}) };
+        Object.keys(players).forEach((playerId) => {
+          players[playerId] = {
+            ...players[playerId],
+            card: generateCard(),
+            marks: { 0: true },
+          };
+        });
+
+        const waitlist = { ...(current.waitlist ?? {}) };
+        const capacity = MAX_PLAYERS - Object.keys(players).length;
+        const promoted = Object.entries(waitlist)
+          .filter(([, entry]) => entry && typeof entry === 'object')
+          .sort(
+            ([aId, a], [bId, b]) =>
+              Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) ||
+              String(aId).localeCompare(String(bId)),
+          )
+          .slice(0, Math.max(0, capacity));
+
+        promoted.forEach(([playerId, entry]) => {
+          players[playerId] = {
+            name: normalizeName(entry.name),
+            joinedAt: Number(entry.joinedAt) || timestamp,
+            card: generateCard(),
+            marks: { 0: true },
+          };
+          delete waitlist[playerId];
+        });
+
+        nextGameNumber = Number(current.gameNumber ?? 1) + 1;
+        return {
+          ...current,
+          gameNumber: nextGameNumber,
+          status: 'lobby',
+          round: 1,
+          drawn: [],
+          current: null,
+          claim: null,
+          roundWinners: null,
+          autoRunning: false,
+          startedAt: null,
+          pausedAt: null,
+          pausedTotalMs: 0,
+          finishedAt: null,
+          playerCount: Object.keys(players).length,
+          players,
+          waitlist: Object.keys(waitlist).length > 0 ? waitlist : null,
+          timer: {
+            ...(current.timer ?? {}),
+            lastDrawAt: null,
+            nextDrawAt: null,
+            pausedRemainingMs: 0,
+          },
+        };
+      },
+      { applyLocally: false },
+    );
+
+    if (result.committed) return { ok: true, gameNumber: nextGameNumber };
     return { ok: false, error: failure ?? 'failed' };
   }
 
@@ -886,12 +1118,16 @@ export async function createFirebaseBackend() {
     sweepStaleRooms,
     createRoom,
     joinRoom,
+    joinWaitlist,
+    leaveWaitlist,
+    removePlayer,
     claimRound,
     drawBall,
     startAutoDraw,
     setDrawMode,
     startGame,
     startNextRound,
+    restartGame,
     setPaused,
     setInterval: setIntervalSetting,
     finalizeClaim,

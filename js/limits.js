@@ -11,6 +11,23 @@ export const MAX_ROOMS = 5;
 /** Maximum number of players in a single room. */
 export const MAX_PLAYERS = 50;
 
+
+/** Auto-draw interval bounds, in whole seconds. */
+export const MIN_INTERVAL_SEC = 5;
+export const MAX_INTERVAL_SEC = 10;
+export const DEFAULT_INTERVAL_SEC = 8;
+
+/**
+ * Clamp any host/backend supplied interval to the supported range. Both the
+ * browser and the authoritative backend call this so a stale client cannot
+ * push a value outside 5–10 seconds into the room.
+ */
+export function clampIntervalSec(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds)) return DEFAULT_INTERVAL_SEC;
+  return Math.min(MAX_INTERVAL_SEC, Math.max(MIN_INTERVAL_SEC, Math.round(seconds)));
+}
+
 /**
  * How long an abandoned host keeps their room before it is deleted.
  * Set this to 0 to delete rooms as soon as the host is known to be gone.

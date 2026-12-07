@@ -2,8 +2,17 @@ import QRCode from 'qrcode';
 import { createAnnouncer } from './announcer.js';
 import { getBackend } from './backend/index.js';
 import { getClaimKey } from './backend/claim-key.js';
+import { getElapsedMs, formatElapsed } from './elapsed.js';
+import { requestFullscreenSafe, setupFullscreenToggle } from './fullscreen.js';
+import { createConfirmModal } from './modal.js';
 import { isEditableTarget, shouldHandleShortcut } from './shortcuts.js';
-import { HOST_GRACE_MS, MAX_PLAYERS, ROOMS_FULL_MESSAGE } from './limits.js';
+import {
+  DEFAULT_INTERVAL_SEC,
+  HOST_GRACE_MS,
+  MAX_PLAYERS,
+  ROOMS_FULL_MESSAGE,
+  clampIntervalSec,
+} from './limits.js';
 import {
   COLUMNS,
   FREE_INDEX,
@@ -31,7 +40,6 @@ import {
 const HOST_ID_KEY = 'bingoNight.hostId';
 const ALL_NUMBERS = Array.from({ length: 75 }, (_, index) => index + 1);
 const AVATAR_COLORS = ['#ff4f86', '#f8c84a', '#5ce7d3', '#a69fff', '#ff9d61', '#71d6ff'];
-const DEFAULT_INTERVAL = 12;
 const DRAW_LOCK_MS = 500;
 
 const $ = (id) => document.getElementById(id);
@@ -45,6 +53,7 @@ const dom = {
   qrLoading: $('qrLoading'),
   copyJoinBtn: $('copyJoinBtn'),
   playerCountDisplay: $('playerCountDisplay'),
+  playerChipLabel: $('playerChipLabel'),
   playerTotal: $('playerTotal'),
   playerList: $('playerList'),
   roundKicker: $('roundKicker'),
@@ -72,7 +81,14 @@ const dom = {
   intervalValue: $('intervalValue'),
   intervalHint: $('intervalHint'),
   controlHint: $('controlHint'),
+  elapsedValue: $('elapsedValue'),
+  restartGameBtn: $('restartGameBtn'),
+  waitlistList: $('waitlistList'),
+  waitlistCount: $('waitlistCount'),
+  controlsCard: $('controlsCard'),
+  joinCard: $('joinCard'),
   modeCard: $('modeCard'),
+  modeLockNote: $('modeLockNote'),
   modePicker: $('modePicker'),
   patternEditor: $('patternEditor'),
   patternGrid: $('patternGrid'),
@@ -96,7 +112,6 @@ const dom = {
   hostToast: $('hostToast'),
   connectionPill: $('connectionPill'),
   startAutoLabel: $('startAutoLabel'),
-  startAutoKey: $('startAutoKey'),
   pauseBtnLabel: $('pauseBtnLabel'),
   announcerToggle: $('announcerToggle'),
   announcerIcon: $('announcerIcon'),
@@ -107,6 +122,21 @@ const dom = {
   announcerRateValue: $('announcerRateValue'),
   announcerTestBtn: $('announcerTestBtn'),
   announcerUnsupported: $('announcerUnsupported'),
+  settingsBtn: $('settingsBtn'),
+  settingsDrawer: $('settingsDrawer'),
+  settingsBackdrop: $('settingsBackdrop'),
+  settingsPanel: $('settingsPanel'),
+  settingsCloseBtn: $('settingsCloseBtn'),
+  lobbyView: $('lobbyView'),
+  gameView: $('gameView'),
+  lobbyPlayerCount: $('lobbyPlayerCount'),
+  lobbyPlayerMeta: $('lobbyPlayerMeta'),
+  lobbyPlayerList: $('lobbyPlayerList'),
+  lobbyWaitlistBlock: $('lobbyWaitlistBlock'),
+  lobbyWaitlistCount: $('lobbyWaitlistCount'),
+  lobbyWaitlistList: $('lobbyWaitlistList'),
+  lobbyStartHint: $('lobbyStartHint'),
+  gameWaitlistBlock: $('gameWaitlistBlock'),
 };
 
 let backend = null;
@@ -137,6 +167,7 @@ const state = {
   gameNumber: null,
   playerRenderKey: '',
   historyRenderKey: '',
+  kickingPlayerId: null,
   boardCells: new Map(),
   patternButtons: [],
   modeDraft: null,
@@ -145,6 +176,16 @@ const state = {
   announcer: null,
   drawLockUntil: 0,
   drawLockTimer: null,
+  serverOffset: 0,
+  clockSyncedAt: 0,
+  settingsPreviousFocus: null,
+  elapsedText: '',
+  skipUnloadGuard: false,
+  historyGuardActive: false,
+  hostUrl: '',
+  confirmModal: null,
+  fullscreenButton: null,
+  waitlistRenderKey: '',
 };
 
 function makeId() {
@@ -169,10 +210,24 @@ function getHostId() {
   }
 }
 
-function clampInterval(value) {
-  const seconds = Number(value);
-  if (!Number.isFinite(seconds)) return DEFAULT_INTERVAL;
-  return Math.min(15, Math.max(10, Math.round(seconds)));
+function serverNow() {
+  return Date.now() + state.serverOffset;
+}
+
+async function syncServerClock() {
+  if (!backend?.serverTime) return;
+  const sentAt = Date.now();
+  try {
+    const value = await backend.serverTime();
+    const receivedAt = Date.now();
+    const offset = Number(value) + Math.round((receivedAt - sentAt) / 2) - receivedAt;
+    if (Number.isFinite(offset)) {
+      state.serverOffset = offset;
+      state.clockSyncedAt = receivedAt;
+    }
+  } catch {
+    // Keep the last offset; the backend still owns the real timestamps.
+  }
 }
 
 function formatRate(value) {
@@ -287,6 +342,51 @@ function setupPatternEditor() {
       void persistModeDraft();
       renderModePicker(room);
     });
+  });
+}
+
+function openSettings() {
+  if (!dom.settingsDrawer || !dom.settingsDrawer.hidden) return;
+  state.settingsPreviousFocus = document.activeElement;
+  dom.settingsDrawer.hidden = false;
+  document.body.classList.add('has-modal');
+  window.setTimeout(() => dom.settingsCloseBtn?.focus({ preventScroll: true }), 30);
+}
+
+function closeSettings({ restoreFocus = true } = {}) {
+  if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
+  dom.settingsDrawer.hidden = true;
+  document.body.classList.remove('has-modal');
+  if (restoreFocus && state.settingsPreviousFocus?.isConnected) {
+    state.settingsPreviousFocus.focus({ preventScroll: true });
+  }
+  state.settingsPreviousFocus = null;
+}
+
+function setupSettings() {
+  dom.settingsBtn?.addEventListener('click', openSettings);
+  dom.settingsCloseBtn?.addEventListener('click', () => closeSettings());
+  dom.settingsBackdrop?.addEventListener('click', () => closeSettings());
+  document.addEventListener('keydown', (event) => {
+    if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSettings();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const items = [...dom.settingsPanel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && !el.hidden && el.offsetParent !== null);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   });
 }
 
@@ -464,12 +564,18 @@ async function createRoom() {
       drawMode: 'auto',
       autoRunning: false,
       timer: {
-        intervalSec: DEFAULT_INTERVAL,
+        intervalSec: DEFAULT_INTERVAL_SEC,
+        lastDrawAt: null,
         nextDrawAt: null,
         pausedRemainingMs: 0,
       },
       claim: null,
       roundWinners: {},
+      waitlist: {},
+      startedAt: null,
+      pausedAt: null,
+      pausedTotalMs: 0,
+      finishedAt: null,
       hostDisconnectedAt: null,
     };
 
@@ -492,8 +598,9 @@ async function openExistingRoom(code) {
   state.hostId = getHostId();
   const room = await backend.get(`rooms/${code}`);
 
-  // A reload fires pagehide, which closes the old room. Reporting "missing"
-  // lets init() open a fresh room instead of stranding the host on an error.
+  // A reload keeps the room alive for HOST_GRACE_MS. If the room survived,
+  // the same host id reclaims it; a missing room means the grace period ran
+  // out, and init() opens a fresh room instead of stranding the host.
   if (!room) return 'missing';
   if (room.hostId !== state.hostId) return 'forbidden';
   return 'ok';
@@ -586,6 +693,10 @@ function handleRoomSnapshot(room) {
   render();
   scheduleAutoDraw();
   void maybeHandleClaim(room);
+
+  if (Date.now() - state.clockSyncedAt > 15_000) {
+    void syncServerClock().then(updateElapsed);
+  }
 }
 
 function updateJoinDetails() {
@@ -604,13 +715,14 @@ function updateJoinDetails() {
 
 async function renderQr(joinUrl) {
   const token = ++state.qrToken;
+  if (!dom.roomQr || !dom.qrLoading) return;
   dom.roomQr.classList.remove('is-ready');
   dom.qrLoading.hidden = false;
-  dom.qrLoading.textContent = 'Making the magic square…';
+  dom.qrLoading.textContent = 'Making the magic square?';
 
   try {
     const dataUrl = await QRCode.toDataURL(joinUrl, {
-      width: 384,
+      width: 480,
       margin: 2,
       errorCorrectionLevel: 'M',
       color: { dark: '#171a3a', light: '#fffdf8' },
@@ -624,13 +736,16 @@ async function renderQr(joinUrl) {
     dom.roomQr.src = dataUrl;
   } catch {
     if (token !== state.qrToken) return;
-    dom.qrLoading.textContent = 'QR unavailable — share the link below.';
+    dom.qrLoading.textContent = 'QR unavailable ? share the link below.';
   }
 }
 
 function render() {
   const room = state.room;
   if (!room) return;
+  const inLobby = room.status === 'lobby';
+  if (dom.lobbyView) dom.lobbyView.hidden = !inLobby;
+  if (dom.gameView) dom.gameView.hidden = inLobby;
   updateJoinDetails();
   renderRound(room);
   renderPlayers(room);
@@ -641,11 +756,14 @@ function render() {
   renderControls(room);
   renderOverlay(room);
   updateCountdown();
+  updateElapsed();
 }
 
 function renderModePicker(room) {
   const inLobby = room.status === 'lobby';
-  dom.modeCard.hidden = !inLobby;
+  dom.modeCard.hidden = false;
+  dom.modeCard.classList.toggle('is-locked', !inLobby);
+  if (dom.modeLockNote) dom.modeLockNote.textContent = inLobby ? 'Choose before start' : 'Locked';
   const mode = normalizeMode(state.modeDraft);
   const pattern = normalizePattern(state.patternDraft);
 
@@ -673,9 +791,17 @@ function renderModePicker(room) {
       ? 'Pick at least one cell besides the free center so the game can’t be won instantly.'
       : 'Tap cells to build a pattern. The free center counts if selected.';
 
-  dom.startGameBtn.disabled = !inLobby || (mode === 'pattern' && !valid);
+  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+  const canStartLobby = inLobby && playerCount > 0 && (mode !== 'pattern' || valid) && !state.fatal && !state.closing;
+  dom.startGameBtn.disabled = !canStartLobby;
   dom.startGameBtn.title =
-    mode === 'pattern' && !valid ? 'Choose at least one cell besides the free center.' : '';
+    !inLobby
+      ? ''
+      : playerCount === 0
+        ? 'Wait for at least one player to join.'
+        : mode === 'pattern' && !valid
+          ? 'Choose at least one cell besides the free center.'
+          : '';
 }
 
 function renderRound(room) {
@@ -755,45 +881,107 @@ function renderPlayers(room) {
   const players = Object.entries(room.players ?? {}).sort(
     ([, a], [, b]) => Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0),
   );
+  const waitlist = Object.entries(room.waitlist ?? {})
+    .filter(([, entry]) => entry && typeof entry === 'object')
+    .sort(
+      ([aId, a], [bId, b]) =>
+        Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) || String(aId).localeCompare(String(bId)),
+    );
   const count = Number(room.playerCount ?? players.length ?? 0);
+  const seatsOpen = Math.max(0, MAX_PLAYERS - count);
   dom.playerCountDisplay.textContent = String(count);
-  dom.playerTotal.textContent = `${count} / ${MAX_PLAYERS}`;
+  if (dom.playerChipLabel) {
+    dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ''}`;
+  }
+  dom.playerTotal.textContent = `Players ${count}/${MAX_PLAYERS} - Waitlist ${waitlist.length} - ${seatsOpen} seats open`;
+  if (dom.waitlistCount) dom.waitlistCount.textContent = String(waitlist.length);
+  if (dom.lobbyPlayerCount) dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
+  if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
 
-  const renderKey = `${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}`;
+  const renderKey = `${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}|${waitlist
+    .map(([id, entry]) => `${id}:${entry.name}`)
+    .join('|')}`;
   if (renderKey === state.playerRenderKey) return;
   state.playerRenderKey = renderKey;
 
-  dom.playerList.replaceChildren();
-  if (players.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty-note';
-    empty.textContent = 'Invite the group. Their names will pop up here.';
-    dom.playerList.append(empty);
-    return;
+  function buildPlayerRows(target, emptyText) {
+    target.replaceChildren();
+    if (players.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-note';
+      empty.textContent = emptyText;
+      target.append(empty);
+      return;
+    }
+    players.forEach(([id, player], index) => {
+      const row = document.createElement('div');
+      row.className = 'player-row';
+      const avatar = document.createElement('span');
+      avatar.className = 'player-avatar';
+      avatar.style.setProperty('--avatar-color', AVATAR_COLORS[index % AVATAR_COLORS.length]);
+      avatar.textContent = getPlayerInitial(player.name);
+      avatar.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.className = 'player-name';
+      name.textContent = normalizeName(player.name) || 'Player';
+      const kick = document.createElement('button');
+      kick.type = 'button';
+      kick.className = 'player-kick';
+      kick.dataset.kickPlayer = id;
+      kick.dataset.kickName = normalizeName(player.name) || 'Player';
+      kick.textContent = state.kickingPlayerId === id ? 'Kicking?' : 'Kick';
+      kick.disabled = state.kickingPlayerId === id;
+      kick.setAttribute('aria-label', `Kick ${normalizeName(player.name) || 'player'}`);
+      row.append(avatar, name, kick);
+      target.append(row);
+    });
   }
 
-  players.forEach(([id, player], index) => {
-    const row = document.createElement('div');
-    row.className = 'player-row';
+  function buildWaitlistRows(target) {
+    target.replaceChildren();
+    waitlist.forEach(([id, entry], index) => {
+      const row = document.createElement('div');
+      row.className = 'waitlist-row';
+      const position = document.createElement('span');
+      position.className = 'waitlist-position';
+      position.textContent = String(index + 1);
+      const name = document.createElement('span');
+      name.className = 'waitlist-name';
+      name.textContent = normalizeName(entry.name) || 'Player';
+      const note = document.createElement('span');
+      note.className = 'waitlist-note';
+      note.textContent = 'Next up';
+      note.title = id;
+      row.append(position, name, note);
+      target.append(row);
+    });
+  }
 
-    const avatar = document.createElement('span');
-    avatar.className = 'player-avatar';
-    avatar.style.setProperty('--avatar-color', AVATAR_COLORS[index % AVATAR_COLORS.length]);
-    avatar.textContent = getPlayerInitial(player.name);
-    avatar.setAttribute('aria-hidden', 'true');
+  buildPlayerRows(dom.playerList, 'No players yet.');
+  if (dom.lobbyPlayerList) buildPlayerRows(dom.lobbyPlayerList, 'Invite the group. Their names will pop up here.');
 
-    const name = document.createElement('span');
-    name.className = 'player-name';
-    name.textContent = normalizeName(player.name) || 'Player';
+  if (dom.waitlistList) {
+    if (waitlist.length === 0) {
+      dom.waitlistList.replaceChildren();
+      const empty = document.createElement('p');
+      empty.className = 'empty-note';
+      empty.textContent = 'No one is waiting for a seat.';
+      dom.waitlistList.append(empty);
+    } else {
+      buildWaitlistRows(dom.waitlistList);
+    }
+  }
+  if (dom.lobbyWaitlistList) buildWaitlistRows(dom.lobbyWaitlistList);
+  if (dom.gameWaitlistBlock) dom.gameWaitlistBlock.hidden = waitlist.length === 0;
+  if (dom.lobbyWaitlistBlock) dom.lobbyWaitlistBlock.hidden = waitlist.length === 0;
 
-    const ready = document.createElement('span');
-    ready.className = 'player-ready';
-    ready.textContent = 'Ready';
-    ready.title = id;
-
-    row.append(avatar, name, ready);
-    dom.playerList.append(row);
-  });
+  if (dom.lobbyStartHint) {
+    const mode = normalizeMode(room.mode);
+    const pattern = normalizePattern(room.pattern);
+    if (count === 0) dom.lobbyStartHint.textContent = 'Waiting for at least one player to join before starting.';
+    else if (mode === 'pattern' && pattern.length === 0) dom.lobbyStartHint.textContent = 'Choose at least one pattern square before starting.';
+    else dom.lobbyStartHint.textContent = '';
+  }
 }
 
 function renderBoard(room) {
@@ -921,20 +1109,31 @@ function renderControls(room) {
   }
 
   const noBalls = state.pool.length === 0;
+  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+  const pattern = normalizePattern(room.pattern);
+  const canStartLobby = status === 'lobby' && playerCount > 0 && (mode !== 'pattern' || pattern.length > 0) && !state.fatal && !state.closing;
+  dom.startGameBtn.disabled = !canStartLobby;
+  dom.startGameBtn.title = playerCount === 0 ? 'Wait for at least one player to join.' : (mode === 'pattern' && pattern.length === 0 ? 'Choose a pattern first.' : '');
+
   dom.drawBtn.disabled = !controls.manualDrawEnabled;
   dom.drawBtn.title = drawMode === 'auto' ? 'Switch to Manual to draw one ball at a time.' : '';
 
   dom.startAutoBtn.hidden = drawMode !== 'auto';
   dom.startAutoBtn.disabled = !controls.autoStartEnabled;
   dom.startAutoLabel.textContent = autoRunning ? 'Auto drawing' : 'Start Auto Draw';
-  dom.startAutoKey.hidden = autoRunning;
   dom.startAutoBtn.title = autoRunning
     ? 'Auto-draw is already running.'
-    : 'Press Space or click to call the first ball and start the countdown.';
+    : 'Call the first ball and start the countdown.';
   if (autoRunning) {
     dom.startAutoBtn.classList.add('is-running');
   } else {
     dom.startAutoBtn.classList.remove('is-running');
+  }
+
+  dom.controlsCard?.classList.toggle('is-sticky', status !== 'lobby');
+  if (dom.restartGameBtn) {
+    dom.restartGameBtn.hidden = status === 'lobby';
+    dom.restartGameBtn.disabled = status === 'lobby' || state.fatal;
   }
 
   dom.pauseBtn.disabled = !controls.pauseEnabled;
@@ -948,11 +1147,11 @@ function renderControls(room) {
     button.disabled = status === 'finished' || state.fatal;
   });
 
-  const serverInterval = clampInterval(room.timer?.intervalSec ?? DEFAULT_INTERVAL);
+  const serverInterval = clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC);
   if (document.activeElement !== dom.intervalRange) {
     dom.intervalRange.value = String(serverInterval);
   }
-  dom.intervalValue.textContent = `${clampInterval(dom.intervalRange.value)}s`;
+  dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
   dom.intervalRange.disabled = status === 'finished' || state.fatal;
   dom.intervalHint.textContent =
     drawMode === 'auto'
@@ -1086,6 +1285,15 @@ function renderOverlay(room) {
   hideOverlayExtras();
 }
 
+function updateElapsed() {
+  if (!dom.elapsedValue) return;
+  const room = state.room;
+  const text = room?.startedAt ? formatElapsed(getElapsedMs(room, serverNow())) : '0:00';
+  if (text === state.elapsedText) return;
+  state.elapsedText = text;
+  dom.elapsedValue.textContent = text;
+}
+
 function updateCountdown() {
   const room = state.room;
   if (!room) return;
@@ -1102,7 +1310,7 @@ function updateCountdown() {
   if (status === 'playing') {
     const nextDrawAt = Number(room.timer?.nextDrawAt);
     if (autoRunning && Number.isFinite(nextDrawAt) && nextDrawAt > 0) {
-      const seconds = Math.max(0, Math.ceil((nextDrawAt - Date.now()) / 1000));
+      const seconds = Math.max(0, Math.ceil((nextDrawAt - serverNow()) / 1000));
       dom.countdownCaption.textContent = 'Next draw';
       dom.countdownValue.textContent = seconds > 0 ? `${seconds}s` : 'Now';
       dom.countdownCard.classList.add('is-live');
@@ -1153,7 +1361,7 @@ function scheduleAutoDraw() {
   const nextDrawAt = Number(room.timer?.nextDrawAt);
   if (!Number.isFinite(nextDrawAt) || nextDrawAt <= 0) return;
 
-  const delay = Math.max(0, nextDrawAt - Date.now());
+  const delay = Math.max(0, nextDrawAt - serverNow());
   state.autoTimer = setTimeout(() => {
     state.autoTimer = null;
     void drawBall('auto');
@@ -1205,8 +1413,8 @@ async function drawBall(source = 'manual') {
     const chosen = state.pool[0] ?? null;
     if (!chosen) return;
 
-    const intervalSec = clampInterval(
-      state.room?.timer?.intervalSec ?? room.timer?.intervalSec ?? DEFAULT_INTERVAL,
+    const intervalSec = clampIntervalSec(
+      state.room?.timer?.intervalSec ?? room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
     );
     const result =
       source === 'auto-start'
@@ -1243,12 +1451,21 @@ async function startGame() {
   const room = state.room;
   if (!room || room.status !== 'lobby' || state.closing) return;
 
+  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
+  if (playerCount <= 0) {
+    showToast('Wait for at least one player to join before starting.', 'error');
+    renderControls(room);
+    return;
+  }
+
   const mode = normalizeMode(state.modeDraft);
   const pattern = normalizePattern(state.patternDraft);
   if (mode === 'pattern' && !isValidPattern(pattern)) {
     showToast('Pick at least one pattern cell besides the free center first.', 'error');
     return;
   }
+
+  void requestFullscreenSafe();
 
   try {
     const result = await backend.startGame(state.roomCode, mode, pattern);
@@ -1277,7 +1494,7 @@ async function startNextRound() {
     return;
   }
 
-  const intervalSec = clampInterval(room.timer?.intervalSec ?? DEFAULT_INTERVAL);
+  const intervalSec = clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC);
   const nextNumber = room.drawMode === 'auto' ? (state.pool[0] ?? null) : null;
 
   try {
@@ -1312,32 +1529,15 @@ async function startAnotherGame() {
   state.startingAnotherGame = true;
   dom.overlayAgainBtn.disabled = true;
 
-  const nextGameNumber = Number(room.gameNumber ?? 1) + 1;
-  const updates = {
-    gameNumber: nextGameNumber,
-    status: 'lobby',
-    round: 1,
-    drawn: null,
-    current: null,
-    claim: null,
-    roundWinners: null,
-    autoRunning: false,
-    'timer/nextDrawAt': null,
-    'timer/pausedRemainingMs': 0,
-  };
-
-  // Every existing player gets a fresh card in the same atomic update, and the
-  // marks subtree is removed so the new game starts clean.
-  Object.keys(room.players ?? {}).forEach((playerId) => {
-    updates[`players/${playerId}/card`] = generateCard();
-    updates[`players/${playerId}/marks`] = null;
-  });
-
   try {
-    await backend.update(`rooms/${state.roomCode}`, updates);
+    const result = await backend.restartGame(state.roomCode);
+    if (!result.ok) {
+      showToast('Could not start another game. Try again.', 'error');
+      return;
+    }
     state.handledClaimKey = null;
     showToast(
-      `Game ${nextGameNumber} is ready. Players keep their seats — start when everyone is set.`,
+      `Game ${result.gameNumber ?? Number(room.gameNumber ?? 1) + 1} is ready. Players keep their seats — start when everyone is set.`,
       'success',
     );
   } catch {
@@ -1346,6 +1546,38 @@ async function startAnotherGame() {
     state.startingAnotherGame = false;
     dom.overlayAgainBtn.disabled = false;
   }
+}
+
+async function restartGame() {
+  const room = state.room;
+  if (!room || state.closing || state.fatal || state.startingAnotherGame) return;
+
+  state.confirmModal?.open({
+    eyebrow: 'Restart game',
+    title: 'Start this room over?',
+    message:
+      'Everyone in the room gets a fresh card and the game returns to the lobby. The room code and game mode stay the same.',
+    confirmLabel: 'Restart game',
+    cancelLabel: 'Keep playing',
+    tone: 'danger',
+    onConfirm: async () => {
+      state.confirmModal?.close({ restored: false });
+      state.startingAnotherGame = true;
+      try {
+        const result = await backend.restartGame(state.roomCode);
+        if (!result.ok) {
+          showToast('Could not restart the game. Try again.', 'error');
+          return;
+        }
+        state.handledClaimKey = null;
+        showToast(`Game ${result.gameNumber ?? 1} is ready. Cards were refreshed.`, 'success');
+      } catch {
+        showToast('Could not restart the game. Check the connection and try again.', 'error');
+      } finally {
+        state.startingAnotherGame = false;
+      }
+    },
+  });
 }
 
 async function setDrawMode(drawMode) {
@@ -1396,13 +1628,13 @@ async function togglePause() {
 }
 
 async function updateIntervalSetting(value) {
-  const intervalSec = clampInterval(value);
+  const intervalSec = clampIntervalSec(value);
   dom.intervalValue.textContent = `${intervalSec}s`;
   dom.intervalRange.value = String(intervalSec);
 
   const room = state.room;
   if (!room || !state.roomCode || state.fatal) return;
-  if (clampInterval(room.timer?.intervalSec ?? DEFAULT_INTERVAL) === intervalSec) return;
+  if (clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC) === intervalSec) return;
 
   try {
     await backend.setInterval(state.roomCode, intervalSec);
@@ -1411,8 +1643,8 @@ async function updateIntervalSetting(value) {
   }
 }
 
-async function copyJoinLink() {
-  const joinUrl = dom.copyJoinBtn.dataset.url || (state.roomCode ? buildJoinUrl(state.roomCode) : '');
+async function copyJoinLink(btn) {
+  const joinUrl = btn?.dataset?.url || dom.copyJoinBtn.dataset.url || (state.roomCode ? buildJoinUrl(state.roomCode) : '');
   if (!joinUrl) return;
 
   try {
@@ -1428,6 +1660,11 @@ async function copyJoinLink() {
       helper.select();
       document.execCommand('copy');
       helper.remove();
+    }
+    if (btn) {
+      const original = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = original || 'Copy'; }, 1400);
     }
     showToast('Join link copied.', 'success');
   } catch {
@@ -1513,7 +1750,7 @@ async function resolveClaim(key) {
 }
 
 async function rejectClaim(room, reason) {
-  const intervalSec = clampInterval(room.timer?.intervalSec ?? DEFAULT_INTERVAL);
+  const intervalSec = clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC);
   const wasPaused = room.status === 'paused';
 
   if (wasPaused) {
@@ -1525,9 +1762,43 @@ async function rejectClaim(room, reason) {
   showToast(`${reason} The round continues.`, 'error');
 }
 
+async function handleKickPlayer(playerId, name) {
+  if (!state.roomCode || !playerId || state.kickingPlayerId) return;
+  const label = normalizeName(name) || 'this player';
+  const confirmed = await askConfirm({
+    title: 'Kick this player?',
+    message: `${label} will be removed from the room and their card will be cleared. They can rejoin only while the room is still open.`,
+    confirmLabel: 'Kick player',
+    cancelLabel: 'Keep player',
+    tone: 'danger',
+  });
+  if (!confirmed) return;
+
+  state.kickingPlayerId = playerId;
+  state.playerRenderKey = '';
+  renderPlayers(state.room ?? {});
+
+  try {
+    const result = await backend.removePlayer(state.roomCode, playerId);
+    if (result?.ok === false) {
+      showToast('Could not kick that player. Try again.', 'error');
+      return;
+    }
+    showToast(`${label} was removed.`, 'info');
+  } catch (error) {
+    console.error('[host] Could not kick player', error);
+    showToast('Could not kick that player. Try again.', 'error');
+  } finally {
+    state.kickingPlayerId = null;
+    state.playerRenderKey = '';
+    if (state.room) renderPlayers(state.room);
+  }
+}
+
 async function closeRoom() {
   if (state.closing) return;
   state.closing = true;
+  state.skipUnloadGuard = true;
   stopTimers();
   dom.winnerOverlay.hidden = true;
 
@@ -1542,9 +1813,166 @@ async function closeRoom() {
   window.location.replace('/');
 }
 
+function askConfirm(options) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    state.confirmModal?.open({
+      ...options,
+      onConfirm: () => {
+        state.confirmModal?.close({ restored: false });
+        finish(true);
+      },
+      onCancel: () => finish(false),
+    });
+  });
+}
+
+function requestCloseRoom() {
+  if (state.closing || !state.roomCode) return;
+  state.confirmModal?.open({
+    eyebrow: 'Close room',
+    title: 'Close this room for everyone?',
+    message:
+      'Players will be disconnected and the room code stops working immediately. This cannot be undone.',
+    confirmLabel: 'Close room',
+    cancelLabel: 'Keep playing',
+    tone: 'danger',
+    onConfirm: () => {
+      state.confirmModal?.close({ restored: false });
+      void closeRoom();
+    },
+  });
+}
+
+function leaveHostPage() {
+  state.skipUnloadGuard = true;
+  stopTimers();
+  detachRoomListeners();
+  state.announcer?.destroy();
+}
+
+function confirmLeaveHost({ title, message, confirmLabel, onLeave, onCancel }) {
+  if (state.skipUnloadGuard || state.closing) return;
+  if (state.confirmModal?.isOpen()) return;
+
+  state.confirmModal?.open({
+    eyebrow: 'Leave host screen',
+    title,
+    message,
+    confirmLabel,
+    cancelLabel: 'Stay here',
+    tone: 'danger',
+    onConfirm: () => {
+      state.confirmModal?.close({ restored: false });
+      leaveHostPage();
+      onLeave();
+    },
+    onCancel,
+  });
+}
+
+function setupUnloadGuard() {
+  if (state.historyGuardActive) return;
+  state.historyGuardActive = true;
+  state.hostUrl = window.location.href;
+
+  // The room survives a reload in the lobby or mid-game. Reloading only drops
+  // this host tab, and the backend keeps the room for HOST_GRACE_MS so a quick
+  // return can reclaim it.
+  window.addEventListener('beforeunload', (event) => {
+    if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (state.skipUnloadGuard || state.closing) return;
+      const key = event.key.toLowerCase();
+      const reload =
+        event.key === 'F5' ||
+        ((event.ctrlKey || event.metaKey) && key === 'r') ||
+        ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'r');
+      if (!reload) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      confirmLeaveHost({
+        title: 'Reload the host screen?',
+        message:
+          'The room stays open for 45 seconds while you reload. If you do not come back, players will be disconnected.',
+        confirmLabel: 'Reload page',
+        onLeave: () => window.location.reload(),
+      });
+    },
+    true,
+  );
+
+  window.addEventListener('popstate', () => {
+    if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
+
+    const hostUrl = state.hostUrl || window.location.href;
+
+    // A second Back while the dialog is already open would otherwise strand
+    // the page on the previous history entry. Re-arm the sentinel.
+    if (state.confirmModal?.isOpen()) {
+      history.pushState({ hostGuard: true }, '', hostUrl);
+      return;
+    }
+
+    // The Back press already moved history off the sentinel. Stay on that
+    // entry while the host decides; cancelling pushes the sentinel back.
+    const target = window.location.href;
+    confirmLeaveHost({
+      title: 'Leave the host screen?',
+      message:
+        'The room stays open for 45 seconds after you leave. If you do not return, players will be disconnected.',
+      confirmLabel: 'Leave page',
+      onLeave: () => {
+        if (target !== hostUrl) window.location.assign(target);
+        else history.back();
+      },
+      onCancel: () => history.pushState({ hostGuard: true }, '', hostUrl),
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
+    const link = event.target.closest('a[href]');
+    if (!link) return;
+    if (link.hasAttribute('download') || link.target === '_blank') return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+
+    const target = new URL(link.href, window.location.href);
+    if (target.origin !== window.location.origin) return;
+    if (target.pathname === window.location.pathname && target.search === window.location.search) {
+      return;
+    }
+
+    event.preventDefault();
+    confirmLeaveHost({
+      title: 'Leave the host screen?',
+      message:
+        'The room stays open for 45 seconds after you leave. If you do not return, players will be disconnected.',
+      confirmLabel: 'Leave page',
+      onLeave: () => {
+        window.location.href = target.href;
+      },
+    });
+  });
+
+  history.pushState({ hostGuard: true }, '', window.location.href);
+}
+
 function handleShortcutKeydown(event) {
   const room = state.room;
-  if (!room) return;
+  if (!room || state.confirmModal?.isOpen()) return;
 
   const isSpace =
     event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar';
@@ -1597,30 +2025,42 @@ function bindEvents() {
     void togglePause();
   });
   dom.intervalRange.addEventListener('input', () => {
-    dom.intervalValue.textContent = `${clampInterval(dom.intervalRange.value)}s`;
+    dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
   });
   dom.intervalRange.addEventListener('change', () => {
     void updateIntervalSetting(dom.intervalRange.value);
   });
-  dom.copyJoinBtn.addEventListener('click', () => {
-    void copyJoinLink();
+  dom.copyJoinBtn.addEventListener('click', () => copyJoinLink(dom.copyJoinBtn));
+  dom.restartGameBtn?.addEventListener('click', () => {
+    void restartGame();
   });
-  dom.closeRoomBtn.addEventListener('click', () => {
-    void closeRoom();
-  });
-  dom.overlayCloseBtn.addEventListener('click', () => {
-    void closeRoom();
-  });
+  dom.closeRoomBtn.addEventListener('click', requestCloseRoom);
+  dom.overlayCloseBtn.addEventListener('click', requestCloseRoom);
+
+  const handlePlayerListClick = (event) => {
+    const button = event.target.closest('[data-kick-player]');
+    if (!button) return;
+    void handleKickPlayer(button.dataset.kickPlayer, button.dataset.kickName);
+  };
+  dom.playerList.addEventListener('click', handlePlayerListClick);
+  dom.lobbyPlayerList?.addEventListener('click', handlePlayerListClick);
   document.addEventListener('keydown', handleShortcutKeydown);
 }
 
 async function init() {
   state.hostId = getHostId();
-  state.countdownTimer = setInterval(updateCountdown, 250);
+  state.countdownTimer = setInterval(() => {
+    updateCountdown();
+    updateElapsed();
+  }, 250);
   setupBoard();
   setupPatternEditor();
+  setupSettings();
   setupAnnouncer();
   showLanWarning();
+  state.confirmModal = createConfirmModal({ id: 'host-confirm' });
+  state.fullscreenButton = setupFullscreenToggle();
+  setupUnloadGuard();
   bindEvents();
 
   try {
@@ -1636,8 +2076,8 @@ async function init() {
         attachRoom(requestedCode);
         return;
       }
-      // The room was just closed by pagehide on a reload; fall through to a
-      // fresh room instead of showing a dead-room error.
+      // The room expired or was closed while this tab was away; fall through
+      // to a fresh room instead of showing a dead-room error.
     }
 
     const code = await createRoom();
@@ -1650,26 +2090,6 @@ async function init() {
     showFatal('The room could not be opened. Check that `npm run dev` is running and reload.');
   }
 }
-
-function leaveRoomBeacon() {
-  if (!state.roomCode || state.closing || state.leaving) return;
-  state.leaving = true;
-  stopTimers();
-  detachRoomListeners();
-  state.announcer?.destroy();
-
-  if (typeof backend?.closeRoomBeacon === 'function') {
-    backend.closeRoomBeacon(state.roomCode, state.hostId);
-  } else if (typeof backend?.closeRoom === 'function') {
-    // Firebase has no beacon endpoint; removing both nodes is idempotent.
-    // If the browser cancels this request during unload, onDisconnect still
-    // marks the host as gone and the grace-period sweep removes the room.
-    void Promise.resolve(backend.closeRoom(state.roomCode, state.hostId)).catch(() => {});
-  }
-}
-
-window.addEventListener('pagehide', leaveRoomBeacon);
-window.addEventListener('beforeunload', leaveRoomBeacon);
 
 void init();
 

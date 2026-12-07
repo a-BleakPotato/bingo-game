@@ -10,6 +10,7 @@
     />
     <title>Host screen — Bingo Night</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/css/base.css" />
     <link rel="stylesheet" href="/css/host.css" />
   </head>
@@ -29,267 +30,326 @@
       <header class="host-header">
         <a class="brand host-brand" href="/" aria-label="Bingo Night home">
           <span class="brand-mark" aria-hidden="true">B</span>
-          <span class="brand-name">Bingo Night <span>Host screen</span></span>
+          <span class="brand-name">Bingo Night <span>Host</span></span>
         </a>
 
-        <div class="host-room-chip">
-          <span>Room</span>
-          <strong id="roomCodeDisplay">·····</strong>
+        <div class="host-header-chips">
+          <div class="host-room-chip">
+            <span>Room</span>
+            <strong id="roomCodeDisplay">·····</strong>
+          </div>
+          <span class="host-player-chip" id="playerChip">
+            <span class="status-dot" aria-hidden="true"></span>
+            <strong id="playerCountDisplay">0</strong>
+            <span id="playerChipLabel">/ 50 players</span>
+          </span>
+          <span class="host-elapsed-chip">
+            <span>Elapsed</span>
+            <strong id="elapsedValue">0:00</strong>
+          </span>
         </div>
 
         <div class="host-header-actions">
-          <span class="host-player-chip">
-            <span class="status-dot" aria-hidden="true"></span>
-            <strong id="playerCountDisplay">0</strong>
-            <span>/ 50 players</span>
-          </span>
+          <button class="btn btn-small btn-ghost" id="settingsBtn" type="button" aria-label="Settings" aria-haspopup="dialog">
+            <span class="settings-btn-icon" aria-hidden="true">&#9881;</span>
+            <span class="settings-btn-label">Settings</span>
+          </button>
           <button class="btn btn-small btn-ghost host-close-btn" id="closeRoomBtn" type="button">
             Close room
           </button>
         </div>
       </header>
 
-      <main class="host-grid">
-        <section class="game-panel" aria-label="Game board">
-          <div class="round-banner">
-            <div class="round-copy">
-              <span class="round-kicker" id="roundKicker">Waiting room</span>
-              <h1 class="round-name" id="roundName">Set the scene</h1>
-              <p class="round-description" id="roundDescription">
-                Share the room code and start when your players are ready.
-              </p>
-            </div>
-            <div class="round-mode-preview" id="hostPatternPreviewWrap" hidden>
-              <span class="mini-pattern-label">Pattern</span>
-              <div class="mini-pattern" id="hostPatternPreview" aria-label="Selected pattern preview"></div>
-            </div>
-            <div class="countdown-card" id="countdownCard">
-              <span class="countdown-label" id="countdownCaption">Next draw</span>
-              <strong class="countdown-value" id="countdownValue">—</strong>
-            </div>
-          </div>
-
-          <div class="draw-row">
-            <article class="current-ball-card">
-              <div class="current-ball-head">
-                <span>Current ball</span>
-                <span class="live-pill" id="gameStatePill">Lobby</span>
-              </div>
-              <div class="host-ball" id="currentBall" aria-live="polite">
-                <span class="host-ball-letter" id="currentLetter">–</span>
-                <span class="host-ball-number" id="currentNumber">--</span>
-              </div>
-              <p class="current-ball-note" id="currentBallNote">The first ball is waiting for its cue.</p>
-            </article>
-
-            <article class="history-card">
-              <div class="section-heading">
-                <div>
-                  <span class="section-kicker">On the board</span>
-                  <h2>Recent calls</h2>
+      <main class="host-main">
+        <!-- LOBBY VIEW: shown before game starts -->
+        <section class="host-view host-lobby" id="lobbyView" aria-label="Lobby">
+          <div class="host-split host-split-lobby">
+            <div class="host-left">
+              <section class="rail-card players-card lobby-players-card">
+                <div class="section-heading">
+                  <div>
+                    <span class="section-kicker">The lineup</span>
+                    <h2>Players <span id="lobbyPlayerCount">0/50</span></h2>
+                  </div>
+                  <span class="player-total" id="lobbyPlayerMeta">0 seats open</span>
                 </div>
-                <span class="history-count" id="historyCount">0 called</span>
-              </div>
-              <div class="history-list" id="historyList" aria-label="Last ten called balls">
-                <p class="empty-note" id="historyEmpty">No numbers called yet.</p>
-              </div>
-            </article>
-          </div>
-
-          <article class="board-card">
-            <div class="section-heading board-heading">
-              <div>
-                <span class="section-kicker">The full board</span>
-                <h2>75-ball board</h2>
-              </div>
-              <span class="board-legend"><i aria-hidden="true"></i> Called</span>
-            </div>
-            <div class="number-board" id="numberBoard" aria-label="Bingo number board">
-              <div class="board-column" data-letter="B">
-                <span class="board-column-label">B</span>
-                <div class="board-numbers" data-column="0"></div>
-              </div>
-              <div class="board-column" data-letter="I">
-                <span class="board-column-label">I</span>
-                <div class="board-numbers" data-column="1"></div>
-              </div>
-              <div class="board-column" data-letter="N">
-                <span class="board-column-label">N</span>
-                <div class="board-numbers" data-column="2"></div>
-              </div>
-              <div class="board-column" data-letter="G">
-                <span class="board-column-label">G</span>
-                <div class="board-numbers" data-column="3"></div>
-              </div>
-              <div class="board-column" data-letter="O">
-                <span class="board-column-label">O</span>
-                <div class="board-numbers" data-column="4"></div>
-              </div>
-            </div>
-          </article>
-        </section>
-
-        <aside class="host-rail" aria-label="Room controls">
-          <section class="rail-card join-card">
-            <div class="section-heading">
-              <div>
-                <span class="section-kicker">Invite the room</span>
-                <h2>Join this game</h2>
-              </div>
-              <span class="code-hint">5 characters</span>
+                <div class="player-list lobby-player-list" id="lobbyPlayerList">
+                  <p class="empty-note" id="lobbyPlayersEmpty">Invite the group. Their names will pop up here.</p>
+                </div>
+                <div class="waitlist-block" id="lobbyWaitlistBlock" hidden>
+                  <div class="section-heading waitlist-heading">
+                    <div>
+                      <span class="section-kicker">Full house</span>
+                      <h3>Waitlist <span aria-hidden="true">&#128078;</span></h3>
+                    </div>
+                    <span class="player-total" id="lobbyWaitlistCount">0</span>
+                  </div>
+                  <div class="waitlist-list" id="lobbyWaitlistList"></div>
+                </div>
+              </section>
             </div>
 
-            <div class="join-code" id="joinCode" aria-label="Room code">·····</div>
+            <div class="host-right">
+              <section class="rail-card join-card lobby-join-card">
+                <div class="section-heading join-card-heading">
+                  <div>
+                    <span class="section-kicker">Invite the room</span>
+                    <h2>Scan to join</h2>
+                  </div>
+                  <span class="code-hint">5 characters</span>
+                </div>
 
-            <div class="qr-wrap">
-              <img
-                id="roomQr"
-                class="qr-image"
-                alt="QR code to join this room"
-                width="192"
-                height="192"
-              />
-              <div class="qr-loading" id="qrLoading" aria-hidden="true">
-                <span>Making<br />the magic<br />square…</span>
-              </div>
-            </div>
+                <div class="qr-wrap lobby-qr-wrap">
+                  <img id="roomQr" class="qr-image" alt="QR code to join this room" width="420" height="420" />
+                  <div class="qr-loading" id="qrLoading" aria-hidden="true">
+                    <span>Making<br />the magic<br />square?</span>
+                  </div>
+                </div>
 
-            <p class="join-instruction">Scan with a phone camera or open:</p>
-            <div class="join-url-row">
-              <code id="joinUrlDisplay">Waiting for room…</code>
-              <button class="copy-btn" id="copyJoinBtn" type="button">Copy</button>
-            </div>
-          </section>
+                <div class="join-code lobby-join-code" id="joinCode" aria-label="Room code">?????</div>
+                <p class="join-instruction">Scan with a phone camera or open:</p>
+                <div class="join-url-row">
+                  <code id="joinUrlDisplay">Waiting for room?</code>
+                  <button class="copy-btn" id="copyJoinBtn" type="button">Copy</button>
+                </div>
+              </section>
 
-          <section class="rail-card players-card">
-            <div class="section-heading">
-              <div>
-                <span class="section-kicker">The lineup</span>
-                <h2>Players</h2>
-              </div>
-              <span class="player-total" id="playerTotal">0 / 50</span>
-            </div>
-            <div class="player-list" id="playerList">
-              <p class="empty-note" id="playersEmpty">Invite the group. Their names will pop up here.</p>
-            </div>
-          </section>
+              <section class="rail-card mode-card" id="modeCard">
+                <div class="section-heading">
+                  <div>
+                    <span class="section-kicker">Set the scene</span>
+                    <h2>Game mode</h2>
+                  </div>
+                  <span class="mode-lock-note" id="modeLockNote">Lobby only</span>
+                </div>
 
-          <section class="rail-card mode-card" id="modeCard">
-            <div class="section-heading">
-              <div>
-                <span class="section-kicker">Set the scene</span>
-                <h2>Game mode</h2>
-              </div>
-              <span class="mode-lock-note" id="modeLockNote">Lobby only</span>
-            </div>
+                <div class="mode-picker" id="modePicker" role="group" aria-label="Game mode">
+                  <button class="mode-option" type="button" data-mode="classic">
+                    <strong>Classic</strong>
+                    <small>3 rounds</small>
+                  </button>
+                  <button class="mode-option" type="button" data-mode="normal">
+                    <strong>Normal</strong>
+                    <small>1 round</small>
+                  </button>
+                  <button class="mode-option" type="button" data-mode="blackout">
+                    <strong>Blackout</strong>
+                    <small>1 round</small>
+                  </button>
+                  <button class="mode-option" type="button" data-mode="pattern">
+                    <strong>Pattern</strong>
+                    <small>1 round</small>
+                  </button>
+                </div>
 
-            <div class="mode-picker" id="modePicker" role="group" aria-label="Game mode">
-              <button class="mode-option" type="button" data-mode="classic">
-                <strong>Classic</strong>
-                <small>3 rounds</small>
-              </button>
-              <button class="mode-option" type="button" data-mode="blackout">
-                <strong>Blackout</strong>
-                <small>1 round</small>
-              </button>
-              <button class="mode-option" type="button" data-mode="pattern">
-                <strong>Pattern</strong>
-                <small>1 round</small>
-              </button>
-            </div>
+                <div class="pattern-editor" id="patternEditor" hidden>
+                  <div class="pattern-editor-head">
+                    <span>Winning pattern</span>
+                    <button class="pattern-clear" id="clearPatternBtn" type="button">Clear</button>
+                  </div>
+                  <div class="pattern-grid" id="patternGrid" role="group" aria-label="Pattern cells"></div>
+                  <div class="pattern-presets" id="patternPresets" aria-label="Pattern presets"></div>
+                  <p class="control-hint" id="patternHint">
+                    Tap cells to build a pattern. The free center counts if selected.
+                  </p>
+                </div>
+              </section>
 
-            <div class="pattern-editor" id="patternEditor" hidden>
-              <div class="pattern-editor-head">
-                <span>Winning pattern</span>
-                <button class="pattern-clear" id="clearPatternBtn" type="button">Clear</button>
-              </div>
-              <div class="pattern-grid" id="patternGrid" role="group" aria-label="Pattern cells"></div>
-              <div class="pattern-presets" id="patternPresets" aria-label="Pattern presets"></div>
-              <p class="control-hint" id="patternHint">
-                Tap cells to build a pattern. The free center counts if selected.
-              </p>
-            </div>
-          </section>
-
-          <section class="rail-card controls-card">
-            <div class="section-heading">
-              <div>
-                <span class="section-kicker">Ringmaster</span>
-                <h2>Controls</h2>
-              </div>
-            </div>
-
-            <div class="draw-mode-control">
-              <div class="draw-mode-label">
-                <span>Draw mode</span>
-                <strong id="drawModeValue">Auto</strong>
-              </div>
-              <div class="draw-mode-toggle" id="drawModeToggle" role="group" aria-label="Draw mode">
-                <button type="button" data-draw-mode="manual">Manual</button>
-                <button type="button" data-draw-mode="auto">Auto</button>
-              </div>
-            </div>
-
-            <div class="interval-control">
-              <div class="interval-label">
-                <label for="intervalRange">Auto-draw interval</label>
-                <strong id="intervalValue">12s</strong>
-              </div>
-              <input
-                type="range"
-                id="intervalRange"
-                min="10"
-                max="15"
-                step="1"
-                value="12"
-                aria-describedby="intervalHint"
-              />
-              <div class="range-ticks" aria-hidden="true"><span>10s</span><span>15s</span></div>
-              <p class="control-hint" id="intervalHint">The next ball drops when the timer ends.</p>
-            </div>
-
-            <div class="controls-actions">
-              <button class="btn btn-primary control-wide" id="startGameBtn" type="button">
+              <button class="btn btn-primary lobby-start-btn" id="startGameBtn" type="button">
                 Start game
               </button>
-              <button class="btn btn-primary control-wide" id="nextRoundBtn" type="button" hidden>
-                Start DOUBLE
-              </button>
-              <button class="btn btn-yellow control-wide" id="startAutoBtn" type="button" hidden>
-                <span id="startAutoLabel">Start Auto Draw</span>
-                <kbd class="key-hint" id="startAutoKey">Space</kbd>
-              </button>
-              <div class="control-split">
-                <button class="btn btn-yellow" id="drawBtn" type="button" disabled>
-                  <span>Draw ball</span>
-                  <kbd class="key-hint">Space</kbd>
-                </button>
-                <button class="btn btn-dark host-pause-btn" id="pauseBtn" type="button" disabled>
-                  <span id="pauseBtnLabel">Pause</span>
-                  <kbd class="key-hint">P</kbd>
-                </button>
-              </div>
+              <p class="control-hint lobby-start-hint" id="lobbyStartHint" aria-live="polite"></p>
             </div>
-            <p class="control-hint control-status" id="controlHint" aria-live="polite">
-              Players can join while the room is in the lobby.
-            </p>
-          </section>
+          </div>
+        </section>
 
-          <section class="rail-card announcer-card" id="announcerCard">
+        <!-- GAME VIEW: shown once game has started -->
+        <section class="host-view host-game" id="gameView" aria-label="Game" hidden>
+          <div class="host-split host-split-game">
+            <div class="host-left game-left">
+              <section class="game-panel" aria-label="Game board">
+                <div class="round-banner">
+                  <div class="round-copy">
+                    <span class="round-kicker" id="roundKicker">Waiting room</span>
+                    <h1 class="round-name" id="roundName">Set the scene</h1>
+                    <p class="round-description" id="roundDescription">
+                      Share the room code and start when your players are ready.
+                    </p>
+                  </div>
+                  <div class="round-mode-preview" id="hostPatternPreviewWrap" hidden>
+                    <span class="mini-pattern-label">Pattern</span>
+                    <div class="mini-pattern" id="hostPatternPreview" aria-label="Selected pattern preview"></div>
+                  </div>
+                  <div class="countdown-card" id="countdownCard">
+                    <span class="countdown-label" id="countdownCaption">Next draw</span>
+                    <strong class="countdown-value" id="countdownValue">?</strong>
+                  </div>
+                </div>
+
+                <div class="draw-row">
+                  <article class="current-ball-card">
+                    <div class="current-ball-head">
+                      <span>Current ball</span>
+                      <span class="live-pill" id="gameStatePill">Lobby</span>
+                    </div>
+                    <div class="host-ball" id="currentBall" aria-live="polite">
+                      <span class="host-ball-letter" id="currentLetter">?</span>
+                      <span class="host-ball-number" id="currentNumber">--</span>
+                    </div>
+                    <p class="current-ball-note" id="currentBallNote">The first ball is waiting for its cue.</p>
+                  </article>
+
+                  <article class="history-card">
+                    <div class="section-heading">
+                      <div>
+                        <span class="section-kicker">On the board</span>
+                        <h2>Recent calls</h2>
+                      </div>
+                      <span class="history-count" id="historyCount">0 called</span>
+                    </div>
+                    <div class="history-list" id="historyList" aria-label="Last ten called balls">
+                      <p class="empty-note" id="historyEmpty">No numbers called yet.</p>
+                    </div>
+                  </article>
+                </div>
+
+                <article class="board-card">
+                  <div class="section-heading board-heading">
+                    <div>
+                      <span class="section-kicker">The full board</span>
+                      <h2>75-ball board</h2>
+                    </div>
+                    <span class="board-legend"><i aria-hidden="true"></i> Called</span>
+                  </div>
+                  <div class="number-board" id="numberBoard" aria-label="Bingo number board">
+                    <div class="board-column" data-letter="B">
+                      <span class="board-column-label">B</span>
+                      <div class="board-numbers" data-column="0"></div>
+                    </div>
+                    <div class="board-column" data-letter="I">
+                      <span class="board-column-label">I</span>
+                      <div class="board-numbers" data-column="1"></div>
+                    </div>
+                    <div class="board-column" data-letter="N">
+                      <span class="board-column-label">N</span>
+                      <div class="board-numbers" data-column="2"></div>
+                    </div>
+                    <div class="board-column" data-letter="G">
+                      <span class="board-column-label">G</span>
+                      <div class="board-numbers" data-column="3"></div>
+                    </div>
+                    <div class="board-column" data-letter="O">
+                      <span class="board-column-label">O</span>
+                      <div class="board-numbers" data-column="4"></div>
+                    </div>
+                  </div>
+                </article>
+              </section>
+            </div>
+
+            <div class="host-right game-right">
+              <section class="rail-card controls-card" id="controlsCard">
+                <div class="section-heading">
+                  <div>
+                    <span class="section-kicker">Ringmaster</span>
+                    <h2>Controls</h2>
+                  </div>
+                </div>
+
+                <div class="draw-mode-control">
+                  <div class="draw-mode-label">
+                    <span>Draw mode</span>
+                    <strong id="drawModeValue">Auto</strong>
+                  </div>
+                  <div class="draw-mode-toggle" id="drawModeToggle" role="group" aria-label="Draw mode">
+                    <button type="button" data-draw-mode="manual">Manual</button>
+                    <button type="button" data-draw-mode="auto">Auto</button>
+                  </div>
+                </div>
+
+                <div class="interval-control">
+                  <div class="interval-label">
+                    <label for="intervalRange">Auto-draw interval</label>
+                    <strong id="intervalValue">8s</strong>
+                  </div>
+                  <input type="range" id="intervalRange" min="5" max="10" step="1" value="8" aria-describedby="intervalHint" />
+                  <div class="range-ticks" aria-hidden="true"><span>5s</span><span>10s</span></div>
+                  <p class="control-hint" id="intervalHint">The next ball drops when the timer ends.</p>
+                </div>
+
+                <div class="controls-actions">
+                  <button class="btn btn-primary control-wide" id="nextRoundBtn" type="button" hidden>Start DOUBLE</button>
+                  <button class="btn btn-yellow control-wide" id="startAutoBtn" type="button">
+                    <span id="startAutoLabel">Start Auto Draw</span>
+                  </button>
+                  <div class="control-split">
+                    <button class="btn btn-yellow" id="drawBtn" type="button" disabled>
+                      <span>Draw ball</span>
+                    </button>
+                    <button class="btn btn-dark host-pause-btn" id="pauseBtn" type="button" disabled>
+                      <span id="pauseBtnLabel">Pause</span>
+                    </button>
+                  </div>
+                  <button class="btn btn-ghost control-wide" id="restartGameBtn" type="button">
+                    Restart game
+                  </button>
+                </div>
+                <p class="control-hint control-status" id="controlHint" aria-live="polite">Press Start Auto Draw when you?re ready.</p>
+              </section>
+
+              <section class="rail-card players-card" id="playersCard">
+                <div class="section-heading">
+                  <div>
+                    <span class="section-kicker">The lineup</span>
+                    <h2>Players</h2>
+                  </div>
+                  <span class="player-total" id="playerTotal">0 / 50</span>
+                </div>
+                <div class="player-list" id="playerList">
+                  <p class="empty-note" id="playersEmpty">No players yet.</p>
+                </div>
+
+                <div class="waitlist-block" id="gameWaitlistBlock" hidden>
+                  <div class="section-heading waitlist-heading">
+                    <div>
+                      <span class="section-kicker">Full house</span>
+                      <h3>Waitlist <span aria-hidden="true">&#128078;</span></h3>
+                    </div>
+                    <span class="player-total" id="waitlistCount">0</span>
+                  </div>
+                  <div class="waitlist-list" id="waitlistList">
+                    <p class="empty-note">No one is waiting for a seat.</p>
+                  </div>
+                </div>
+              </section>
+
+
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    
+    <div class="settings-drawer" id="settingsDrawer" hidden>
+      <div class="settings-backdrop" id="settingsBackdrop" data-settings-dismiss></div>
+      <section class="settings-panel" id="settingsPanel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
+        <header class="settings-head">
+          <div>
+            <span class="section-kicker">Host options</span>
+            <h2 id="settingsTitle">Settings</h2>
+          </div>
+          <button class="board-sheet-close" id="settingsCloseBtn" type="button">Close</button>
+        </header>
+        <div class="settings-body">
+          <section class="settings-section announcer-card" id="announcerCard">
             <div class="section-heading">
               <div>
                 <span class="section-kicker">Play-by-play</span>
-                <h2>Announcer</h2>
+                <h3>Announcer</h3>
               </div>
-              <button
-                class="announcer-toggle"
-                id="announcerToggle"
-                type="button"
-                aria-pressed="true"
-                aria-label="Turn announcer off"
-                title="Turn spoken ball calls on or off"
-              >
-                <span class="announcer-icon" id="announcerIcon" aria-hidden="true">🔊</span>
+              <button class="announcer-toggle" id="announcerToggle" type="button" aria-pressed="true" aria-label="Turn announcer off">
+                <span class="announcer-icon" id="announcerIcon" aria-hidden="true">??</span>
                 <span id="announcerToggleLabel">On</span>
               </button>
             </div>
@@ -303,33 +363,23 @@
               <div class="announcer-field announcer-speed">
                 <div class="interval-label">
                   <label for="announcerRate">Speed</label>
-                  <strong id="announcerRateValue">0.9×</strong>
+                  <strong id="announcerRateValue">0.9?</strong>
                 </div>
-                <input
-                  type="range"
-                  id="announcerRate"
-                  min="0.6"
-                  max="1.4"
-                  step="0.05"
-                  value="0.9"
-                  aria-describedby="announcerRateValue"
-                />
+                <input type="range" id="announcerRate" min="0.6" max="1.4" step="0.05" value="0.9" aria-describedby="announcerRateValue" />
               </div>
 
               <button class="btn btn-small btn-ghost announcer-test" id="announcerTestBtn" type="button">
                 Test voice
               </button>
-              <p class="control-hint announcer-sample">Speaks “B, 8”.</p>
             </div>
 
             <p class="control-hint announcer-unsupported" id="announcerUnsupported" hidden>
               Announcer not supported in this browser.
             </p>
           </section>
-        </aside>
-      </main>
+        </div>
+      </section>
     </div>
-
     <div class="host-overlay" id="winnerOverlay" hidden>
       <div class="overlay-glow" aria-hidden="true"></div>
       <div class="overlay-confetti" aria-hidden="true">

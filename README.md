@@ -64,7 +64,7 @@ Phones load the page from the host's LAN address and connect back to the same ho
 | `npm run emulator` | Firebase Database emulator only |
 | `npm run build` | Production build into `dist/` |
 | `npm run preview` | Preview the production build |
-| `npm test` | Game-logic, announcer, shortcut, and local-server tests |
+| `npm test` | Game-logic, announcer, shortcut, timer, waitlist, elapsed, and local-server tests |
 
 ---
 
@@ -75,23 +75,24 @@ Phones load the page from the host's LAN address and connect back to the same ho
 3. Players scan the QR code (or open the join link) on their phones.
 4. A player enters the room code if it was not pre-filled, then chooses a display name between 1 and 12 characters.
 5. The player gets a unique 5×5 card. The center is a free space.
-6. While everyone joins, the host picks a **Game mode** (Classic, Blackout, or Pattern) and, for Pattern, builds the winning pattern on the 5×5 editor.
+6. While everyone joins, the host picks a **Game mode** (Classic, Normal, Blackout, or Pattern) and, for Pattern, builds the winning pattern on the 5×5 editor.
 7. When everyone is in, the host presses **Start game**. The mode locks as soon as the game starts.
-8. The host picks **Manual** or **Auto** draw in the Controls card. Manual draws exactly one ball per **Draw ball** press; Auto shows **Start Auto Draw**, which calls the first ball and then repeats every **10–15 seconds** with a live countdown. The host can switch modes, pause, and resume at any time. On the host keyboard, **Space** draws or starts auto-draw and **P** pauses or resumes.
+8. The host picks **Manual** or **Auto** draw in the Controls card. Manual draws exactly one ball per **Draw ball** press; Auto shows **Start Auto Draw**, which calls the first ball and then repeats every **5–10 seconds** with a live countdown. The host can change the interval, switch modes, pause, and resume at any time.
 9. Players tap called numbers on their cards. Tapping a number that has not been called shakes the cell and does nothing.
 10. When a player completes the winning pattern, their **BINGO** button unlocks. The first valid claim wins the round, and auto-draw stops.
 11. The local server validates every claim against the authoritative called-number list and the player's saved card/marks before the host locks in the winner.
-12. In Classic, the host starts the next round from the winner overlay. After the final round (or the single round in Blackout/Pattern), the host can **Start Another Game** or **Close Room**.
+12. In Classic, the host starts the next round from the winner overlay. After the final round (or the single round in Normal/Blackout/Pattern), the host can **Start Another Game**, **Restart game**, or **Close Room**.
 
 ### Game modes
 
 | Mode | Length | Win condition |
 | --- | --- | --- |
 | **Classic** | 3 rounds | LINE, then DOUBLE, then BLACKOUT |
+| **Normal** | 1 round | Any one of the 12 lines — row, column, or diagonal |
 | **Blackout only** | 1 round | Every space on the card; the center is already free |
 | **Pattern** | 1 round | Every cell the host selected; the free center counts if it is part of the pattern |
 
-The mode picker appears in the lobby and is locked once the game starts.
+The mode picker stays visible on the host screen but is locked once the game starts. Normal, Blackout, and Pattern use the same shared `checkWin` rules as Classic and go straight to the final overlay after the first valid claim.
 
 #### Classic rounds
 
@@ -123,47 +124,91 @@ The host taps cells in the lobby editor to choose any set of cells, or starts fr
 The host chooses the draw style in the **Controls** card:
 
 - **Manual** — no timer runs. Each press of **Draw ball** calls exactly one ball.
-- **Auto** — press **Start Auto Draw** to call the first ball immediately and start the countdown. The next ball arrives every 10–15 seconds; the host can change the interval live.
+- **Auto** — press **Start Auto Draw** to call the first ball immediately and start the countdown. The next ball arrives every **5–10 seconds**; the host can change the interval live in one-second steps.
+
+Both backends clamp every interval write to `MIN_INTERVAL_SEC = 5`–`MAX_INTERVAL_SEC = 10`, with `DEFAULT_INTERVAL_SEC = 8`. The room's `timer.intervalSec` is authoritative: the next draw is anchored to `lastDrawAt + intervalSec`, so the host countdown and the actual draw agree. If that time is already past, the next draw happens within one second. Changing the interval while paused applies the new countdown when the host resumes.
 
 Switching **Auto → Manual** stops the timer. Switching **Manual → Auto** waits for the host to press **Start Auto Draw** again rather than resuming on its own. **Pause** and **Resume** work in both modes. Auto-draw keeps running between Classic rounds and stops when a valid claim wins the round.
 
-### Host shortcuts
+### Host shortcuts (hidden)
 
-The host screen listens for two keys while a game is running:
+The host screen listens for two keys while a game is running, but the UI no longer shows shortcut hints, badges, or helper text:
 
 | Key | Manual mode | Auto mode |
 | --- | --- | --- |
 | **Space** | Draw one ball | Start auto-draw (ignored once it is running) |
 | **P** | Pause / resume | Pause / resume |
 
-Shortcuts use the same code path as the on-screen buttons, so they only fire when that button would be enabled. They are ignored in the lobby, between rounds, after the game ends, while the winner overlay is open, while typing in a form field, and when a modifier key is held. Holding a key down does not repeat the action.
+Shortcuts use the same code path as the on-screen buttons, so they only fire when that button would be enabled. They are ignored in the lobby, between rounds, after the game ends, while the winner overlay or a confirmation dialog is open, while typing in a form field, and when a modifier key is held. Holding a key down does not repeat the action.
 
 ### Announcer
 
 The **Announcer** card on the host screen speaks each called ball out loud, for example **“B, 8”**, using the browser's built-in speech synthesis. It is host-only: phones never speak, and nothing is stored in the room, so reloading the host page does not replay old calls. The host can turn it on or off, choose an installed browser voice (English voices are preferred), adjust the speed, and press **Test voice**. Settings are remembered in `localStorage`. If the browser has no speech synthesis, the controls are replaced by a short “not supported” note and the game runs normally.
 
-### Start Another Game
+### Start Another Game and Restart game
 
-After the final round, the host overlay shows **Start Another Game** and **Close Room** (players see the same result with a **Waiting for the host…** note and no buttons). **Start Another Game** resets the room in one atomic update:
+After the final round, the host overlay shows **Start Another Game** and **Close Room** (players see the same result with a **Waiting for the host…** note and no buttons). The Controls card also exposes **Restart game** at any point after the lobby, with a confirmation dialog. Both actions reset the room in one atomic update:
 
 - The game number increments, the room returns to the **lobby**, and the round resets to 1.
 - Called balls, the current ball, any pending claim, round winners, and the auto-draw timer are cleared.
 - Every existing player keeps their seat and gets a freshly generated card, and all marks are cleared.
 - The room code, players, mode, and pattern are kept, so the group can play the same style again.
+- Waiting players are promoted into any open seats in `joinedAt` order.
 - New players may join again while the room is back in the lobby, up to 50 players with unique names.
+
+### Host layout
+
+The host screen uses split, no-scroll-first layouts on laptop/TV widths (below ~900px it stacks).
+
+- **Lobby (before start):** left side shows **Players N/50** and the joined players in join order (with a "Waitlist 👎" section below when present). Right side shows a large scan-friendly QR (white background, quiet zone, high-contrast), the 5-character room code, the copyable join link, the **Game mode** card (Classic / Normal / Blackout / Pattern + pattern editor), and a large full-width **Start game** button. The Start button is disabled until at least one player has joined and (for Pattern mode) a pattern with at least one non-free-center cell is selected.
+- **Game (after start):** left side is the game focus — round/mode heading, elapsed timer, active pattern preview when relevant, the big current ball, recent calls, and the full 75-number B/I/N/G/O board. Right side is the host rail: **Controls** (sticky at top: Draw ball / Start Auto Draw, Manual/Auto, interval, Pause/Resume, Restart game, Close room), round/claim status, the player lineup + waitlist, and a compact join card at the bottom (QR, room code, join link) for latecomers who need to wait for the next game.
+- The header shows the title, room code, player count, elapsed timer, fullscreen toggle, and a **Settings** button. A localhost warning still appears when the host is opened through `localhost` or `127.0.0.1`.
+
+### Waitlist
+
+A room holds at most 50 people total. The waitlist is not a separate fixed-size queue: it can only contain the **remaining empty seats** (`waitlistCount <= MAX_PLAYERS - playerCount`, so `playerCount + waitlistCount <= 50`).
+
+- **Lobby join:** if there is room (`playerCount + waitlistCount < 50`), the player joins directly. If the room is at total capacity, the player sees **“This room is full.”** and no waitlist entry is created.
+- **Mid-game join:** if there is remaining capacity, the player is added to the waitlist and sees the game-in-progress message plus their live position (`#1`, `#2`, …). If not, they see **“This room is full.”**
+- Waitlist entries live at `waitlist/{PLAYER_ID}` with `{ name, joinedAt }`. Names must be unique across both seated players and the waitlist.
+- The player can leave the waitlist at any time, which frees that seat for someone else.
+- When the room returns to the lobby (**Restart game** / **Start Another Game**), every waitlisted player is promoted in `joinedAt` order into seats and receives a fresh card automatically (no leftovers, because total capacity was never exceeded). The promotion happens in the same atomic reset as the player re-cards.
+- The host player list shows a live summary like **Players 20/50 - Waitlist 5 - 25 seats open**. Each joined player has a host-only **Kick** control (removing them frees a seat and clears any active claim they made).
+- The player identity persists in `localStorage` (`bingoNight.playerId` or the Firebase anonymous uid), so refreshing keeps the same place in line.
+- Waitlisted players never keep an abandoned room alive; only the host's presence does.
+- Both backends enforce the rule atomically (local store and Firebase transaction/rules) so two simultaneous joins cannot push the room past 50.
+
+### Elapsed timer
+
+The host header and the player screen show how long the current game has been running. Rooms store `startedAt`, `pausedAt`, `pausedTotalMs`, and `finishedAt`; every client derives the clock from the backend's `serverTime()`:
+
+```text
+elapsed = (now | pausedAt | finishedAt) - startedAt - pausedTotalMs
+```
+
+The timer starts with the first round, freezes while paused, continues across Classic rounds, stops when the game finishes, and resets on **Restart game** / **Start Another Game**. It survives host and player reloads because it is derived from room state rather than a local stopwatch.
+
+### Player full-board sheet
+
+A large **+** button next to the player's recent-calls strip opens a full 75-ball B/I/N/G/O sheet. The button is sized for touch (>=48px target, clear border/contrast/pressed/focus states) and sits beside the horizontally scrollable recent-calls strip without squeezing it. Called numbers are highlighted, the latest call is emphasized, and uncalled numbers are dimmed. The sheet updates live while it is open, and it can be dismissed with the backdrop, the swipe-down handle, the close button, or **Esc**. It traps focus and uses `aria-modal`, safe-area padding, and the same styling on both backends. It never marks a card, blocks draws, or interferes with BINGO claims and game overlays.
+
+### Fullscreen
+
+Create and Join request fullscreen directly inside the click/submit gesture (with a `webkit` fallback). A page loaded without a gesture — a direct URL or reload — shows a one-time **“Tap to go full screen”** prompt, and a small toggle is always available. Browsers that do not support the Fullscreen API simply keep their normal chrome. The optional `public/manifest.webmanifest` declares `"display": "fullscreen"` for installed/standalone launches; installability and the exact prompt behavior vary by browser and platform.
 
 ### Room lifecycle
 
 - Players can join only while the room is in the **lobby**.
-- At most **5 rooms** may exist at once. The shared limits live in `js/limits.js` (`MAX_ROOMS = 5`, `MAX_PLAYERS = 50`, `HOST_GRACE_MS = 45_000`).
+- At most **5 rooms** may exist at once. The shared limits live in `js/limits.js` (`MAX_ROOMS = 5`, `MAX_PLAYERS = 50`, `HOST_GRACE_MS = 45_000`). Waitlist capacity is derived from remaining seats (`MAX_PLAYERS - playerCount`), not a separate fixed cap.
 - Rooms live in the local server's memory at `rooms/{CODE}` with an `activeRooms/{CODE}` index entry. Both are written together.
 - **Close Room** deletes `rooms/{CODE}` and `activeRooms/{CODE}` immediately, in any game status. The slot is free as soon as the delete lands, and players see **“Room closed.”**
-- Leaving the host page (`pagehide` / `beforeunload`) closes the room without waiting for a WebSocket round-trip: the local backend uses `navigator.sendBeacon()` (or a keepalive `fetch`), and Firebase removes the room directly and relies on `onDisconnect()` only if the unload request cannot finish.
+- Only an explicit, confirmed **Close Room** deletes the room immediately. `pagehide` and `beforeunload` never delete rooms, so reloading, closing the tab, a crash, or a dropped connection all use the same grace period instead of destroying the game.
 - If the host connection drops unexpectedly, the server records `hostDisconnectedAt` and gives the host **45 seconds** (`HOST_GRACE_MS`) to reconnect.
-- Reconnecting inside that window clears the marker and keeps the room and its slot.
-- If the host does not return, the room and its index entry are deleted and every player sees **“Host left, room closed.”**
-- Before every room creation the server also sweeps stale rooms: `hostDisconnectedAt` older than `HOST_GRACE_MS`, or no `hostLastSeenAt` heartbeat for `2 × HOST_GRACE_MS`. Players never keep an abandoned room alive.
-- Reloading the host page counts as leaving: `pagehide` closes the old room, so a reload starts a fresh room with a new code. Reloading a player page while the room is still open restores the same player, card, marks, and game screen from `localStorage`; if the host closed, the player is returned to the landing page.
+- Reconnecting inside that window clears the marker and keeps the room and its slot. The host page also guards reload (F5 / Ctrl+R / Cmd+R), browser Back, and outbound in-page links with a reusable confirmation dialog; confirming sets an internal skip flag and then navigates or reloads.
+- If the host does not return, the room and its index entry are deleted and every player sees **“Host left, room closed.”** Firebase mode mirrors the same behavior with `onDisconnect()`.
+- Before every room creation the server also sweeps stale rooms: `hostDisconnectedAt` older than `HOST_GRACE_MS`, or no `hostLastSeenAt` heartbeat for `2 × HOST_GRACE_MS`. Players and waitlisted players never keep an abandoned room alive.
+- Reloading the host page reclaims the same room code if it happens inside the grace window; otherwise the host lands on a fresh room. Reloading a player page while the room is still open restores the same player, card, marks, and game screen from `localStorage`; if the host closed, the player is returned to the landing page.
+- Browsers decide whether and how to show the native `beforeunload` prompt; the custom confirmation dialog covers reload shortcuts, Back, and in-page links, while the native prompt remains the fallback for tab close or browser UI navigation.
 - When a room is deleted, players clear stored room data, remove `?room=` from the URL, and return to the landing page with **“Host left, room closed.”** or **“Room closed.”** shown there.
 - If the WebSocket drops, clients show a small **“Reconnecting…”** indicator, retry every 1–2 seconds, and re-subscribe to every active path automatically.
 
@@ -188,22 +233,29 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 │   │   ├── firebase.js        Firebase RTDB implementation
 │   │   ├── firebase-config.js Firebase config + USE_EMULATOR (loaded only in Firebase mode)
 │   │   └── claim-key.js       Stable key for a single claim
-│   ├── limits.js              Shared MAX_ROOMS / MAX_PLAYERS / HOST_GRACE_MS + stale check
-│   ├── game-logic.js          Pure rules, modes, patterns, checkWin, claim validation
+│   ├── limits.js              Shared room/player/waitlist caps, interval bounds, stale check
+│   ├── game-logic.js          Pure rules, modes (Classic/Normal/Blackout/Pattern), checkWin
+│   ├── elapsed.js             Pure elapsed-time derivation and m:ss formatting
+│   ├── modal.js               Reusable accessible confirmation dialog
+│   ├── fullscreen.js          Gesture-safe fullscreen request, prompt, and toggle
 │   ├── announcer.js           Host speech-synthesis wrapper and saved voice settings
 │   ├── shortcuts.js           Pure host keyboard-shortcut decision helper
-│   ├── host.js                Host UI, mode editor, draw modes, announcer, shortcuts, restart
-│   └── player.js              Join flow, draw header, card marks, pattern preview, BINGO
+│   ├── host.js                Host layout, controls, waitlist, elapsed, restart, unload guard
+│   └── player.js              Join/waitlist flow, card, board sheet, elapsed, BINGO
 ├── server/
 │   ├── index.js               WebSocket message router + sendBeacon close endpoint
-│   └── store.js               In-memory JSON tree + atomic create/join/claim/draw + room sweep
+│   └── store.js               In-memory JSON tree + atomic create/join/claim/draw/waitlist
 ├── scripts/
 │   └── print-lan-url.js       Prints LAN host URL at startup
 ├── tests/
 │   ├── game-logic.test.js     Pure rules, modes, presets, checkWin tests
 │   ├── announcer.test.js      Speech text, settings, voice selection, controller tests
 │   ├── shortcuts.test.js      Host shortcut guards and key mapping tests
+│   ├── elapsed.test.js        Elapsed clock, pause/finish behavior, formatting
+│   ├── timers-waitlist.test.js Interval clamp/pause/resume, restart, waitlist, close/grace
 │   └── local-server.test.js   Join cap, claims, draw modes, restart, host cleanup
+├── public/
+│   └── manifest.webmanifest   Optional fullscreen web-app manifest
 ├── database.rules.json        Authenticated, host-owned Firebase rules (Firebase mode only)
 ├── firebase.json              Firebase emulator host/port + rules reference
 ├── .firebaserc                demo-bingo project alias
@@ -222,19 +274,21 @@ remove(path)
 subscribe(path, callback) -> unsubscribe
 serverTime()
 registerHostPresence(roomCode)
-heartbeatHost(roomCode, hostId)
-closeRoomBeacon(roomCode, hostId)   // local backend: sendBeacon/pagehide path
+heartbeatHost(roomCode, hostId)     // keepalive host heartbeat; never deletes
 sweepStaleRooms()                   // Firebase backend
 createRoom(roomCode, hostId, initialState)
   -> { ok } | { error: "rooms_full" | "code_taken" }
 joinRoom(roomCode, playerId, name, card) -> { ok } | { error }
+joinWaitlist(roomCode, playerId, name) -> { ok, position } | { error }
+leaveWaitlist(roomCode, playerId) -> { ok } | { error }
 claimRound(roomCode, playerId, round) -> { ok } | { error }
 startAutoDraw(roomCode, number, intervalSec) -> { ok } | { error }
 setDrawMode(roomCode, drawMode) -> { ok } | { error }
 startGame(roomCode, mode, pattern) -> { ok } | { error }
 startNextRound(roomCode, number, intervalSec) -> { ok } | { error }
+restartGame(roomCode) -> { ok, gameNumber } | { error }
 setPaused(roomCode, paused) -> { ok } | { error }
-setInterval(roomCode, intervalSec) -> { ok } | { error }
+setInterval(roomCode, intervalSec) -> { ok, intervalSec } | { error }
 finalizeClaim(roomCode, claimKey) -> { ok } | { error }
 rejectClaim(roomCode, claimKey, intervalSec) -> { ok } | { error }
 clearClaim(roomCode, claimKey) -> { ok } | { error }
@@ -242,7 +296,7 @@ closeRoom(roomCode, hostId?)        // local backend checks the host when suppli
 cleanupAbandonedRoom(roomCode)
 ```
 
-`subscribe()` fires immediately with the current value and again whenever anything at or below the path changes, matching Firebase's `onValue` behavior. `joinRoom`, `claimRound`, `startGame`, `startNextRound`, `startAutoDraw`, `setDrawMode`, and finalize/reject are atomic on both backends: they run as one step, so simultaneous joins cannot exceed 50 players and simultaneous BINGO claims produce exactly one winner.
+`subscribe()` fires immediately with the current value and again whenever anything at or below the path changes, matching Firebase's `onValue` behavior. `joinRoom`, `joinWaitlist`, `claimRound`, `startGame`, `startNextRound`, `restartGame`, `startAutoDraw`, `setDrawMode`, and finalize/reject are atomic on both backends: they run as one step, so simultaneous joins cannot exceed 50 players, simultaneous waitlist joins get stable positions, and simultaneous BINGO claims produce exactly one winner. `restartGame` re-cards every player, clears timers and elapsed fields, and promotes the waitlist in the same transaction/merge.
 
 `createRoom()` is the only way to create a room and is the single 5-room guard. On the local backend the stale sweep, code check, cap check, `activeRooms/{CODE}`, and `rooms/{CODE}` write all happen inside one WebSocket message handler, so nothing else can interleave. On Firebase it runs a transaction on `activeRooms` that aborts at 5 children, then writes `rooms/{CODE}`; if that second write fails, the reserved index entry is removed so no half-created room is left behind. `host.js` only regenerates a code for `code_taken`; `rooms_full` shows the shared message.
 
@@ -266,9 +320,9 @@ rooms/
     createdAt: number
     hostId: string
     status: "lobby" | "playing" | "paused" | "roundOver" | "finished"
-    mode: "classic" | "blackout" | "pattern"
+    mode: "classic" | "normal" | "blackout" | "pattern"
     pattern: number[] | null    // selected cell indexes; pattern mode only
-    gameNumber: number          // starts at 1, increments on Start Another Game
+    gameNumber: number          // starts at 1, increments on Restart / Another Game
     round: 1 | 2 | 3
     playerCount: number
     players/
@@ -278,21 +332,32 @@ rooms/
         card: number[25]        // 0 = free center
         marks/                  // keyed by called number
           {NUMBER}: true
+    waitlist/
+      {PLAYER_ID}:
+        name: string
+        joinedAt: number        // promotion order; ties break by player id
     drawn: number[]             // authoritative called-ball list
     current: { letter, number } | null
     drawMode: "auto" | "manual"
     autoRunning: boolean        // true only while the auto-draw loop is live
     timer:
-      intervalSec: number
+      intervalSec: number       // clamped to 5–10 by both backends
+      lastDrawAt: number | null // anchor for lastDrawAt + intervalSec
       nextDrawAt: number | null
       pausedRemainingMs: number
     claim:
       { playerId, name, round, claimedAt, wasAutoRunning } | null
     roundWinners/
       {ROUND}: { playerId, name, round, claimedAt }
+    startedAt: number | null    // first round start; elapsed clock origin
+    pausedAt: number | null     // current pause start, if paused
+    pausedTotalMs: number       // completed pause time before the current pause
+    finishedAt: number | null   // final winner time; freezes elapsed
     hostDisconnectedAt: number | null
     hostLastSeenAt: number        // host heartbeat; stale after 2 × HOST_GRACE_MS
 ```
+
+`waitlist/{PLAYER_ID}` is capped at `MAX_WAITLIST = 50`. Names must be unique across seated players and the waitlist. `restartGame` (used by both **Restart game** and **Start Another Game**) increments `gameNumber`, resets `round`, `drawn`, `current`, `claim`, `roundWinners`, timers, and elapsed fields, re-cards every seated player, and promotes waitlisted players in `joinedAt` order — all in one atomic write.
 
 The local server is the authority for joins and claims. It imports the same pure `js/game-logic.js` functions as the browser — including the single shared `checkWin({ mode, round, pattern, card, marks })` — and recomputes a claim from the saved card, marks, drawn list, mode, and pattern before accepting it. Firebase mode runs the equivalent check inside its transactions. The host browser still owns the draw pool and the auto-draw clock; the backend stores `drawMode`, `autoRunning`, and the next-draw timestamp so every client sees the same state.
 
@@ -312,7 +377,7 @@ The Firebase backend uses the same interface as the local server. Nothing in `ho
 6. **Authorize your site.** Console → **Authentication** → **Settings** → **Authorized domains**, then add every domain that serves the app (for example `localhost`, `your-project.vercel.app`, and any custom domain).
 7. Keep **`USE_EMULATOR = false`** in `js/backend/firebase-config.js` for the deployed app.
 
-The rules require `auth != null`. Hosts may write and delete only their own room; players may write only their own `players/{uid}` entry once in the lobby and their own `marks`. Room-level fields such as `drawn`, `current`, `status`, and `timer` are host-owned, and there is no public `rooms` listing. The `activeRooms` transaction is the primary 5-room guard; rules enforce `playerCount <= 50` and name length 1–12. Full cheat-proofing (server-side draw selection and claim validation) still needs a **Cloud Function** — see [Production notes](#production-notes).
+The rules require `auth != null`. Hosts may write and delete only their own room; players may write only their own `players/{uid}` entry once in the lobby and their own `marks`. Authenticated clients may rewrite the `waitlist` subtree so queue joins can run as one atomic transaction; entry validation still enforces names and `joinedAt`. Room-level fields such as `drawn`, `current`, `status`, `timer`, and `startedAt`/`pausedAt`/`pausedTotalMs`/`finishedAt` are host-owned, and there is no public `rooms` listing. The `activeRooms` transaction is the primary 5-room guard; rules enforce `playerCount <= 50`, waitlist names 1–12 characters, and waitlist `joinedAt` numbers. Full cheat-proofing (server-side draw selection and claim validation) still needs a **Cloud Function** — see [Production notes](#production-notes).
 
 Analytics is optional. The Firebase backend tries to load it lazily only when the browser supports it, and silently ignores any failure. Gameplay never depends on Analytics.
 
@@ -419,22 +484,25 @@ Only relevant for `npm run dev:firebase`:
 3. **The host browser still runs the game loop.** It owns the draw pool, auto-draw clock, and pause state. The local server is authoritative for joins and BINGO claims, and Firebase mode mirrors that behavior with transactions.
 4. **One host per room.** In local mode the host identity is a `localStorage` value (`bingoNight.hostId`); in Firebase mode it is the anonymous Auth uid so the rules can prove ownership.
 5. **One player identity per browser.** In local mode players use `bingoNight.playerId` in `localStorage`; in Firebase mode they use their anonymous Auth uid. Clearing storage or using a private window creates a new identity and a new card.
-6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. There is no kick or leave flow; a closed player tab leaves their entry in the room.
+6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. The host can remove a player with the **Kick** button on their nameplate. Players can leave with the **Leave** button at the top of their screen; a tab closed without leaving may still remain until the host removes them.
 7. **Five active rooms.** Room creation is atomic, so simultaneous creates can never exceed five. Closing a room or letting it go stale frees the slot.
 8. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
-9. **Blackout and Pattern modes are single-round games.** Their first valid claim finishes the game; there is no second round.
+9. **Normal, Blackout, and Pattern modes are single-round games.** Their first valid claim finishes the game; there is no second round.
 10. **A pattern needs at least one selected cell besides the free center.** The center counts as marked when it is included. Extra marks outside the pattern are allowed.
 11. **The game mode is chosen in the lobby and then locked.** Start Another Game keeps the same mode and pattern for the next game.
 12. **A standard 75-ball card uses five numbers from each 15-number column.** Each column leaves ten numbers unused on that card.
 13. **Room codes are five characters** from an unambiguous alphabet (no I, O, 0, or 1).
-14. **The draw interval is 10–15 seconds.** The host can change it live; changes apply to the next scheduled draw. Manual mode has no timer.
-15. **Host presence is enforced by both backends.** A dropped host has 45 seconds to reconnect; explicit close and page exit delete immediately. Players also keep a fallback cleanup timer so an abandoned room is removed even if the server misses a notification.
-16. **A BINGO claim is final for the round.** Once validated, the round stops. Classic continues only when the host presses the next-round control; Blackout and Pattern go straight to the final overlay.
-17. **Start Another Game resets cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update. Players may join again while the room is back in the lobby.
+14. **The draw interval is 5–10 seconds, default 8.** Both backends clamp every write, the host changes it in one-second steps, and `timer.intervalSec` anchors the next draw at `lastDrawAt + intervalSec`. Manual mode has no timer.
+15. **Host presence is enforced by both backends.** A dropped host, reload, tab close, or crash has 45 seconds to reconnect; only an explicit confirmed **Close Room** deletes immediately. Seated players also keep a fallback cleanup timer so an abandoned room is removed even if the server misses a notification; waitlisted players never keep a room alive.
+16. **A BINGO claim is final for the round.** Once validated, the round stops. Classic continues only when the host presses the next-round control; Normal, Blackout, and Pattern go straight to the final overlay.
+17. **Restart game and Start Another Game reset cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update, the game number increments, elapsed timers reset, and waitlisted players fill any open seats. Players may join again while the room is back in the lobby.
 18. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
 19. **Wi-Fi is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.
 20. **Firebase is optional.** The default local flow never loads the Firebase SDK or its config. Firebase mode requires the config file, Anonymous Auth, published rules, and the emulator or a real project.
 21. **The announcer is host-side only.** Spoken calls use the host browser's `speechSynthesis`; voice availability and pronunciation vary by browser and operating system. Announcer settings live in the host browser's `localStorage` and are not part of room state.
+22. **The waitlist caps at 50.** Names must be unique across seated players and the queue. Promotion happens only when the room returns to the lobby, in `joinedAt` order, and waitlisted players never keep a room alive.
+23. **Elapsed time is derived from authoritative room timestamps.** `startedAt`, `pausedAt`, `pausedTotalMs`, and `finishedAt` are stored on the room and read with backend `serverTime()`; the clock freezes on pause and finish, continues across Classic rounds, and resets on restart.
+24. **Fullscreen is best-effort.** Browsers grant it only during a user gesture, iOS Safari has platform limits, and `Esc` exits fullscreen. Unsupported browsers keep normal chrome, and the optional manifest only affects installed/standalone launches.
 
 ---
 

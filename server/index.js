@@ -51,8 +51,9 @@ function readJsonBody(request) {
 }
 
 /**
- * Small HTTP surface used by navigator.sendBeacon()/keepalive fetches on
- * pagehide, where waiting for a WebSocket round-trip is not reliable.
+ * Small HTTP surface for keepalive host heartbeats. Room deletion is never
+ * triggered from pagehide/beforeunload; only an explicit confirmed Close Room
+ * uses the WebSocket close path.
  */
 function handleHttpRequest(store, request, response) {
   response.setHeader('Access-Control-Allow-Origin', '*');
@@ -66,7 +67,7 @@ function handleHttpRequest(store, request, response) {
   }
 
   const url = new URL(request.url || '/', 'http://localhost');
-  if (request.method !== 'POST' || (url.pathname !== '/close-room' && url.pathname !== '/heartbeat')) {
+  if (request.method !== 'POST' || url.pathname !== '/heartbeat') {
     response.writeHead(404);
     response.end();
     return;
@@ -76,16 +77,7 @@ function handleHttpRequest(store, request, response) {
     const roomCode = typeof body?.roomCode === 'string' ? body.roomCode.trim() : '';
     const hostId = typeof body?.hostId === 'string' ? body.hostId : null;
 
-    if (roomCode) {
-      if (url.pathname === '/close-room') {
-        const room = store.read(`rooms/${roomCode}`);
-        if (room && hostId && room.hostId === hostId) {
-          store.closeRoom(roomCode);
-        }
-      } else {
-        store.heartbeatHost(roomCode, hostId);
-      }
-    }
+    if (roomCode) store.heartbeatHost(roomCode, hostId);
 
     response.writeHead(204);
     response.end();
@@ -201,6 +193,22 @@ export function createGameServer({
             );
             break;
           }
+          case 'joinWaitlist': {
+            sendResult(
+              ws,
+              id,
+              store.joinWaitlist(message.roomCode, message.playerId, message.name),
+            );
+            break;
+          }
+          case 'leaveWaitlist': {
+            sendResult(ws, id, store.leaveWaitlist(message.roomCode, message.playerId));
+            break;
+          }
+          case 'removePlayer': {
+            sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId));
+            break;
+          }
           case 'claimRound': {
             sendResult(
               ws,
@@ -243,6 +251,10 @@ export function createGameServer({
               id,
               store.startNextRound(message.roomCode, message.number, message.intervalSec),
             );
+            break;
+          }
+          case 'restartGame': {
+            sendResult(ws, id, store.restartGame(message.roomCode));
             break;
           }
           case 'setPaused': {

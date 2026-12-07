@@ -17,7 +17,6 @@ export function createLocalBackend() {
   const protocol = pageProtocol === 'https:' ? 'wss:' : 'ws:';
   const hostname = window.location.hostname || 'localhost';
   const url = `${protocol}//${hostname}:${SERVER_PORT}`;
-  const httpBase = `${pageProtocol}//${hostname}:${SERVER_PORT}`;
 
   let socket = null;
   let connected = false;
@@ -258,37 +257,6 @@ export function createLocalBackend() {
     return Promise.resolve({ ok: false, error: 'offline' });
   }
 
-  /**
-   * Fire-and-forget close used from pagehide/beforeunload. sendBeacon is the
-   * only reliable way to get a final request out while the page is unloading;
-   * keepalive fetch covers browsers without it.
-   */
-  function closeRoomBeacon(roomCode, hostId = null) {
-    presenceRoom = null;
-    if (!roomCode) return false;
-
-    const payload = JSON.stringify({ roomCode, hostId });
-    const endpoint = `${httpBase}/close-room`;
-
-    try {
-      if (navigator.sendBeacon?.(endpoint, payload)) return true;
-    } catch {
-      // Fall through to fetch with keepalive.
-    }
-
-    try {
-      void fetch(endpoint, {
-        method: 'POST',
-        body: payload,
-        keepalive: true,
-        headers: { 'Content-Type': 'text/plain' },
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   function claimKey(claim) {
     return getClaimKey(claim);
   }
@@ -307,11 +275,33 @@ export function createLocalBackend() {
     onStatus,
     registerHostPresence,
     heartbeatHost,
-    closeRoomBeacon,
     createRoom: (roomCode, hostId, room) =>
       request('createRoom', { roomCode, hostId, room }),
     joinRoom: (roomCode, playerId, name, card) =>
       request('joinRoom', { roomCode, playerId, name, card }),
+    joinWaitlist: (roomCode, playerId, name) =>
+      request('joinWaitlist', { roomCode, playerId, name }),
+    leaveWaitlist: (roomCode, playerId) =>
+      request('leaveWaitlist', { roomCode, playerId }),
+    removePlayer: async (roomCode, playerId) => {
+      // Compose from generic primitives so this works even if the running local
+      // server predates the removePlayer action.
+      const room = await request('get', { path: `rooms/${roomCode}` });
+      if (!room) return { ok: false, error: 'missing' };
+      const wasPlayer = Boolean(room.players?.[playerId]);
+      const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+      if (!wasPlayer && !wasWaitlisted) return { ok: true };
+      const patch = {};
+      if (wasPlayer) {
+        patch[`players/${playerId}`] = null;
+        const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
+        patch.playerCount = remaining;
+        if (room.claim?.playerId === playerId) patch.claim = null;
+      }
+      if (wasWaitlisted) patch[`waitlist/${playerId}`] = null;
+      await request('update', { path: `rooms/${roomCode}`, value: patch });
+      return { ok: true };
+    },
     claimRound: (roomCode, playerId, round) =>
       request('claimRound', { roomCode, playerId, round }),
     drawBall: (roomCode, number, intervalSec) =>
@@ -323,6 +313,7 @@ export function createLocalBackend() {
       request('startGame', { roomCode, mode, pattern }),
     startNextRound: (roomCode, number, intervalSec) =>
       request('startNextRound', { roomCode, number, intervalSec }),
+    restartGame: (roomCode) => request('restartGame', { roomCode }),
     setPaused: (roomCode, paused) => request('setPaused', { roomCode, paused }),
     setInterval: (roomCode, intervalSec) => request('setInterval', { roomCode, intervalSec }),
     finalizeClaim: (roomCode, key) => request('finalizeClaim', { roomCode, claimKey: key }),

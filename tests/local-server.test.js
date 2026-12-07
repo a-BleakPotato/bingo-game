@@ -33,7 +33,7 @@ function lobbyRoom() {
     playerCount: 0,
     drawn: [],
     current: null,
-    timer: { intervalSec: 12, nextDrawAt: null, pausedRemainingMs: 0 },
+    timer: { intervalSec: 8, nextDrawAt: null, pausedRemainingMs: 0 },
     claim: null,
     roundWinners: {},
     hostDisconnectedAt: null,
@@ -327,25 +327,25 @@ test('local draw mode controls the auto-draw timer', () => {
   const store = createStore({ now: () => clock });
   store.createRoom('DRAW1', liveRoom({ drawMode: 'manual', drawn: [] }));
 
-  const notAuto = store.startAutoDraw('DRAW1', 7, 12);
+  const notAuto = store.startAutoDraw('DRAW1', 7, 8);
   assert.deepEqual(notAuto, { ok: false, error: 'not-auto' });
 
   store.setDrawMode('DRAW1', 'auto');
   assert.equal(store.read('rooms/DRAW1/drawMode'), 'auto');
 
   clock = 2_000;
-  const started = store.startAutoDraw('DRAW1', 7, 12);
+  const started = store.startAutoDraw('DRAW1', 7, 8);
   assert.equal(started.ok, true);
   assert.deepEqual(store.read('rooms/DRAW1/drawn'), [7]);
   assert.equal(store.read('rooms/DRAW1/autoRunning'), true);
-  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), 2_000 + 12_000);
+  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), 2_000 + 8_000);
 
   clock = 3_000;
-  const next = store.drawBall('DRAW1', 8, 12);
+  const next = store.drawBall('DRAW1', 8, 8);
   assert.equal(next.ok, true);
   assert.deepEqual(store.read('rooms/DRAW1/drawn'), [7, 8]);
   assert.equal(store.read('rooms/DRAW1/autoRunning'), true);
-  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), 3_000 + 12_000);
+  assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), 3_000 + 8_000);
 
   store.setDrawMode('DRAW1', 'manual');
   assert.equal(store.read('rooms/DRAW1/drawMode'), 'manual');
@@ -353,7 +353,7 @@ test('local draw mode controls the auto-draw timer', () => {
   assert.equal(store.read('rooms/DRAW1/timer/nextDrawAt'), null);
 
   clock = 4_000;
-  const manual = store.drawBall('DRAW1', 9, 12);
+  const manual = store.drawBall('DRAW1', 9, 8);
   assert.equal(manual.ok, true);
   assert.deepEqual(store.read('rooms/DRAW1/drawn'), [7, 8, 9]);
   assert.equal(store.read('rooms/DRAW1/autoRunning'), false);
@@ -372,7 +372,7 @@ test('local startNextRound waits in manual mode and draws in auto mode', () => {
   };
 
   store.createRoom('NEXTM', liveRoom({ ...base, drawMode: 'manual' }));
-  const manual = store.startNextRound('NEXTM', 11, 12);
+  const manual = store.startNextRound('NEXTM', 11, 8);
   assert.deepEqual(manual, { ok: true, round: 2 });
   assert.equal(store.read('rooms/NEXTM/status'), 'playing');
   assert.equal(store.read('rooms/NEXTM/round'), 2);
@@ -383,12 +383,12 @@ test('local startNextRound waits in manual mode and draws in auto mode', () => {
 
   store.createRoom('NEXTA', liveRoom({ ...base, drawMode: 'auto' }));
   clock = 6_000;
-  const auto = store.startNextRound('NEXTA', 11, 12);
+  const auto = store.startNextRound('NEXTA', 11, 8);
   assert.deepEqual(auto, { ok: true, round: 2 });
   assert.deepEqual(store.read('rooms/NEXTA/drawn'), [5, 11]);
   assert.deepEqual(store.read('rooms/NEXTA/current'), { letter: 'B', number: 11 });
   assert.equal(store.read('rooms/NEXTA/autoRunning'), true);
-  assert.equal(store.read('rooms/NEXTA/timer/nextDrawAt'), 6_000 + 12_000);
+  assert.equal(store.read('rooms/NEXTA/timer/nextDrawAt'), 6_000 + 8_000);
 });
 
 test('local startNextRound rejects single-round modes', () => {
@@ -510,12 +510,12 @@ test('local rejectClaim restores auto-draw while finalize stops it for good', ()
   assert.equal(claim.claim.wasAutoRunning, true);
   assert.equal(store.read('rooms/AUTO3/autoRunning'), false);
 
-  const rejected = store.rejectClaim('AUTO3', getClaimKey(claim.claim), 12);
+  const rejected = store.rejectClaim('AUTO3', getClaimKey(claim.claim), 8);
   assert.equal(rejected.ok, true);
   assert.equal(store.read('rooms/AUTO3/status'), 'playing');
   assert.equal(store.read('rooms/AUTO3/claim'), null);
   assert.equal(store.read('rooms/AUTO3/autoRunning'), true);
-  assert.equal(store.read('rooms/AUTO3/timer/nextDrawAt'), 9_000 + 12_000);
+  assert.equal(store.read('rooms/AUTO3/timer/nextDrawAt'), 9_000 + 8_000);
 
   const again = store.claimRound('AUTO3', 'ana', 1);
   assert.equal(again.ok, true);
@@ -838,4 +838,63 @@ test('simultaneous joins stop at exactly the shared player cap', async () => {
     bob.close();
     await server.close();
   }
+});
+
+
+test('removePlayer removes a joined player, frees capacity, and is idempotent', () => {
+  const store = createStore();
+  store.createRoom('KICK1', lobbyRoom());
+
+  for (let index = 0; index < MAX_PLAYERS; index += 1) {
+    const result = store.joinRoom(
+      'KICK1',
+      `player-${index}`,
+      `Player${index + 1}`,
+      generateCard(seededRng(5000 + index)),
+    );
+    assert.equal(result.ok, true);
+  }
+  assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS);
+  assert.deepEqual(
+    store.joinRoom('KICK1', 'late', 'Late', generateCard(seededRng(9999))),
+    { ok: false, error: 'full' },
+  );
+
+  assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
+  assert.equal(store.read('rooms/KICK1/players/player-0'), null);
+  assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS - 1);
+
+  const rejoin = store.joinRoom('KICK1', 'late', 'Late', generateCard(seededRng(9999)));
+  assert.equal(rejoin.ok, true);
+  assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS);
+
+  assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
+  assert.deepEqual(store.removePlayer('NOPE1', 'player-0'), { ok: false, error: 'missing' });
+});
+
+test('removePlayer clears an active claim owned by the removed player', () => {
+  const store = createStore();
+  addClaimReadyRoom(store, 'KICK2');
+  store.merge('rooms/KICK2', {
+    claim: { playerId: 'alice', name: 'Alice', round: 1, claimedAt: 123 },
+  });
+
+  assert.deepEqual(store.removePlayer('KICK2', 'alice'), { ok: true });
+  assert.equal(store.read('rooms/KICK2/players/alice'), null);
+  assert.equal(store.read('rooms/KICK2/claim'), null);
+  assert.equal(store.read('rooms/KICK2/playerCount'), 1);
+});
+
+test('removePlayer can remove a waitlisted entry without touching players', () => {
+  const store = createStore();
+  store.createRoom('KICK3', lobbyRoom());
+  store.joinRoom('KICK3', 'p1', 'Hosty', generateCard(seededRng(1)));
+  store.merge('rooms/KICK3', {
+    waitlist: { w1: { name: 'Waiting', joinedAt: 10 } },
+  });
+
+  assert.deepEqual(store.removePlayer('KICK3', 'w1'), { ok: true });
+  assert.equal(store.read('rooms/KICK3/waitlist/w1'), null);
+  assert.equal(store.read('rooms/KICK3/playerCount'), 1);
+  assert.equal(store.read('rooms/KICK3/players/p1/name'), 'Hosty');
 });

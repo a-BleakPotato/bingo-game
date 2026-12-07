@@ -10,6 +10,7 @@
     />
     <title>Bingo Night — One screen. Everybody plays.</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/css/base.css" />
     <link rel="stylesheet" href="/css/landing.css" />
   </head>
@@ -125,6 +126,7 @@
 
     <script type="module">
       import { getBackend } from '/js/backend/index.js';
+      import { requestFullscreenSafe, setupFullscreenToggle } from '/js/fullscreen.js';
       import { MAX_ROOMS, ROOMS_FULL_MESSAGE } from '/js/limits.js';
 
       const form = document.querySelector('#joinForm');
@@ -132,6 +134,9 @@
       const error = document.querySelector('#joinError');
       const limitNote = document.querySelector('#roomLimitNote');
       const notice = document.querySelector('#landingNotice');
+      const createLink = document.querySelector('a[href="/host.html"]');
+
+      setupFullscreenToggle();
 
       try {
         const flash = sessionStorage.getItem('bingoNight.flash');
@@ -161,6 +166,10 @@
         }
       })();
 
+      createLink?.addEventListener('click', () => {
+        void requestFullscreenSafe();
+      });
+
       input.addEventListener('input', () => {
         const normalized = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
         if (input.value !== normalized) input.value = normalized;
@@ -178,6 +187,10 @@
         }
         window.location.href = `/player.html?room=${encodeURIComponent(code)}`;
       });
+
+      form.addEventListener('submit', () => {
+        void requestFullscreenSafe();
+      }, { capture: true });
     </script>
   </body>
 </html>

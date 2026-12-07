@@ -384,6 +384,139 @@ p {
   background: var(--yellow);
 }
 
+/* Reusable confirmation dialog (Restart game, Close room, leave host). */
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  overflow-y: auto;
+  background: rgba(12, 14, 34, 0.78);
+  backdrop-filter: blur(10px);
+}
+
+.confirm-overlay[hidden] {
+  display: none;
+}
+
+.confirm-card {
+  width: min(100%, 430px);
+  padding: 1.35rem;
+  border: 2px solid var(--ink);
+  border-radius: 20px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 10px 0 rgba(0, 0, 0, 0.22);
+}
+
+.confirm-card:focus {
+  outline: none;
+}
+
+.confirm-eyebrow {
+  display: block;
+  margin-bottom: 0.35rem;
+  color: var(--pink-deep);
+  font-family: var(--display);
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.confirm-title {
+  margin: 0 0 0.5rem;
+  font-family: var(--display);
+  font-size: 1.45rem;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.confirm-message {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  margin-top: 1.25rem;
+}
+
+.confirm-actions .btn {
+  min-width: 120px;
+}
+
+.btn-danger {
+  --btn-bg: var(--red);
+  --btn-ink: #fff;
+  --btn-edge: #a12c2c;
+}
+
+body.has-modal {
+  overflow: hidden;
+}
+
+/* Floating fullscreen control, shared by host and player. */
+.fullscreen-toggle {
+  position: fixed;
+  z-index: 400;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(23, 26, 58, 0.82);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 750;
+  opacity: 0.86;
+  backdrop-filter: blur(8px);
+}
+
+.fullscreen-toggle:hover {
+  opacity: 1;
+}
+
+.fullscreen-toggle[data-prompt="true"] {
+  animation: fullscreen-nudge 2.4s ease-in-out infinite;
+}
+
+.fullscreen-icon {
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+@keyframes fullscreen-nudge {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@media (max-width: 600px) {
+  .fullscreen-label {
+    display: none;
+  }
+
+  .fullscreen-toggle[data-prompt="true"] .fullscreen-label {
+    display: inline;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
