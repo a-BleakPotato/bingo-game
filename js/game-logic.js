@@ -423,3 +423,10 @@ export function getWinnersByRound(roundWinners = {}) {
     winner: roundWinners?.[meta.round] ?? roundWinners?.[String(meta.round)] ?? null,
   }));
 }
+
+
+export function pickRandomPatternPreset(random = Math.random) {
+  const presets = PATTERN_PRESETS.filter((preset) => preset.id !== 'full-card');
+  const index = Math.max(0, Math.min(presets.length - 1, Math.floor(random() * presets.length)));
+  return presets[index] ?? PATTERN_PRESETS[0];
+}

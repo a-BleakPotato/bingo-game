@@ -27,6 +27,7 @@ import {
   isValidCard,
   isValidPattern,
   isValidPlayerName,
+  pickRandomPatternPreset,
   namesMatch,
   normalizeMode,
   normalizeName,
@@ -474,4 +475,19 @@ test('validateClaim uses mode for blackout-only wins', () => {
     mode: 'blackout',
   });
   assert.equal(full.valid, true);
+});
+
+
+test('pickRandomPatternPreset returns a non-full preset with valid cells', () => {
+  const pick = pickRandomPatternPreset(() => 0);
+  assert.ok(pick);
+  assert.notEqual(pick.id, 'full-card');
+  assert.equal(Array.isArray(pick.cells), true);
+  assert.equal(pick.cells.includes(12), false);
+  assert.equal(pick.cells.length > 0, true);
+
+  const picks = new Set();
+  const seq = [0, 0.2, 0.4, 0.6, 0.8, 0.99];
+  for (const n of seq) picks.add(pickRandomPatternPreset(() => n).id);
+  assert.equal(picks.size > 1, true);
 });

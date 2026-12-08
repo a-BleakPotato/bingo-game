@@ -292,6 +292,22 @@ export async function createFirebaseBackend() {
     return { ok: true };
   }
 
+  async function rerollPlayerCard(roomCode, playerId) {
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.status !== 'lobby') return { ok: false, error: 'started' };
+    if (!room.players?.[playerId]) return { ok: false, error: 'player' };
+    try {
+      await updateAt(ref(db, `rooms/${roomCode}/players/${playerId}`), {
+        card: generateCard(),
+        marks: { 0: true },
+      });
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'denied' };
+    }
+  }
+
   async function removePlayer(roomCode, playerId) {
     const roomSnap = await get(ref(db, `rooms/${roomCode}`));
     if (!roomSnap.exists()) return { ok: false, error: 'missing' };
@@ -1121,6 +1137,7 @@ export async function createFirebaseBackend() {
     joinWaitlist,
     leaveWaitlist,
     removePlayer,
+    rerollPlayerCard,
     claimRound,
     drawBall,
     startAutoDraw,

@@ -47,6 +47,9 @@ const dom = {
   waitlistNote: $('waitlistNote'),
   leaveWaitlistBtn: $('leaveWaitlistBtn'),
   leaveRoomBtn: $('leaveRoomBtn'),
+  playerTopNotice: $('playerTopNotice'),
+  playerTopNoticeText: $('playerTopNoticeText'),
+  rerollCardBtn: $('rerollCardBtn'),
   gameScreen: $('gameScreen'),
   playerDrawHeader: $('playerDrawHeader'),
   playerElapsed: $('playerElapsed'),
@@ -67,7 +70,6 @@ const dom = {
   playerPatternGrid: $('playerPatternGrid'),
   bingoCard: $('bingoCard'),
   playerCardWrap: $('playerCardWrap'),
-  cardInstruction: $('cardInstruction'),
   bingoDock: $('bingoDock'),
   bingoBtn: $('bingoBtn'),
   bingoHint: $('bingoHint'),
@@ -105,12 +107,20 @@ const state = {
   claiming: false,
   hostCleanupTimer: null,
   toastTimer: null,
+  newCardNoticeTimer: null,
+  topNoticeTimer: null,
   renderedCardKey: '',
   screen: 'code',
   cleanupReason: null,
   freezeMode: null,
   lastRoundKey: '',
   drawHistoryKey: '',
+  pausedNoticeKey: '',
+  newCardNoticeKey: '',
+  lastAnnouncedBingoKey: '',
+  lastRoomStatus: '',
+  topNoticeKey: '',
+  pauseToastKey: '',
   waitlisted: false,
   waitlistPosition: 0,
   boardSheetOpen: false,
@@ -245,13 +255,13 @@ function renderMiniPattern(container, pattern) {
   }
 }
 
-function showCodeScreen({ message = '' } = {}) {
+function showCodeScreen({ message = '', preserveCode = true } = {}) {
   hideFreeze();
   hideAllScreens();
   state.screen = 'code';
   state.joined = false;
   dom.codeScreen.hidden = false;
-  dom.joinCodeInput.value = state.roomCode ?? dom.joinCodeInput.value ?? '';
+  dom.joinCodeInput.value = preserveCode ? (state.roomCode ?? dom.joinCodeInput.value ?? '') : '';
   setInlineError(dom.codeError, message);
   dom.joinCodeInput.disabled = false;
   codeSubmitButton.disabled = false;
@@ -412,6 +422,7 @@ function showGameScreen() {
   state.screen = 'game';
   state.joined = true;
   dom.gameScreen.hidden = false;
+  hideTopNotice();
   updateLeaveButton();
 }
 
@@ -483,6 +494,16 @@ function connectToRoom(code) {
   });
 }
 
+function clearLocalRoomState(code = state.roomCode) {
+  clearStoredRoomState();
+  try {
+    if (code) {
+      localStorage.removeItem(`bingoNight.room.${code}`);
+      localStorage.removeItem(`bingoNight.player.${code}`);
+    }
+  } catch {}
+}
+
 function clearStoredRoomState() {
   try {
     for (let index = localStorage.length - 1; index >= 0; index -= 1) {
@@ -504,11 +525,13 @@ function clearStoredRoomState() {
 
 function returnToLanding(message) {
   try {
-    sessionStorage.setItem(FLASH_KEY, message);
+    sessionStorage.setItem(FLASH_KEY, message || ROOM_CLOSED_MESSAGE);
   } catch {
     // sessionStorage can be unavailable; the redirect still works.
   }
-  window.location.assign('/');
+  detachRoomListeners();
+  clearLocalRoomState(state.roomCode);
+  window.location.replace('./');
 }
 
 function handleRoomGone() {
@@ -523,7 +546,7 @@ function handleRoomGone() {
   const message = state.cleanupReason || inferred;
 
   detachRoomListeners();
-  clearStoredRoomState();
+  clearLocalRoomState(state.roomCode);
   state.room = null;
   state.lastRoom = null;
   state.cleanupReason = null;
@@ -659,8 +682,21 @@ async function resolveRoom(rawCode) {
 }
 
 function handleRoomSnapshot(room) {
+  const prevStatus = state.room?.status ?? state.lastRoomStatus ?? '';
   state.room = room;
   state.lastRoom = room;
+  const status = room?.status ?? '';
+  if (status === 'roundOver' && prevStatus !== 'roundOver') {
+    // Fallback trigger in case freeze rendering is skipped by UI state.
+    const winner = room.roundWinners?.[room.round];
+    const claim = room.claim;
+    const bingoKey = `${room.roomCode || state.roomCode || ''}:${status}:${room.round}:${winner?.name || claim?.name || ''}:${winner?.calledAt || claim?.claimedAt || ''}`;
+    if (state.lastAnnouncedBingoKey !== bingoKey) {
+      state.lastAnnouncedBingoKey = bingoKey;
+      speakBingo();
+    }
+  }
+  state.lastRoomStatus = status;
   const me = room.players?.[state.playerId];
 
   if (me) {
@@ -670,16 +706,8 @@ function handleRoomSnapshot(room) {
     if (enteringGame) showGameScreen();
     renderGame(room, me);
   } else {
-    if (state.joined || state.screen === 'game') {
-      detachRoomListeners();
-      state.joined = false;
-      state.waitlisted = false;
-      state.room = null;
-      state.lastRoom = null;
-      state.card = [];
-      state.marks = {};
-      resetDrawHeader();
-      showCodeScreen({ message: 'You were removed from this room.' });
+    if (state.joined || state.waitlisted || state.screen === 'game' || state.screen === 'waitlist') {
+      leaveRoomLocally({ goLanding: true, landingMessage: 'You were removed from this room.' });
       return;
     }
 
@@ -851,25 +879,48 @@ async function joinRoom(event) {
   }
 }
 
+function leaveRoomLocally({ message = '', goLanding = false, landingMessage = '' } = {}) {
+  detachRoomListeners();
+  const code = state.roomCode;
+  clearLocalRoomState(code);
+  state.room = null;
+  state.lastRoom = null;
+  state.joined = false;
+  state.waitlisted = false;
+  state.waitlistPosition = 0;
+  state.card = [];
+  state.marks = {};
+  state.roomCode = null;
+  resetDrawHeader();
+  if (goLanding) {
+    try {
+      sessionStorage.setItem('bingoNight.flash', landingMessage || message || 'You left the room.');
+    } catch {}
+    window.location.replace('./');
+    return;
+  }
+  showCodeScreen({ message, preserveCode: false });
+}
+
 async function leaveWaitlist() {
-  if (!state.roomCode) return;
-  dom.leaveWaitlistBtn.disabled = true;
+  if (!state.roomCode) {
+    showCodeScreen();
+    return;
+  }
+  if (dom.leaveWaitlistBtn) dom.leaveWaitlistBtn.disabled = true;
   try {
-    await backend.leaveWaitlist(state.roomCode, state.playerId);
-    state.waitlisted = false;
-    state.waitlistPosition = 0;
-    showNameScreen();
-    setInlineError(dom.nameError, 'You left the waitlist.');
+    await backend.leaveWaitlist(state.roomCode, state.playerId).catch(() => {});
+    leaveRoomLocally({ goLanding: true, landingMessage: 'You left the waitlist.' });
   } catch {
     showToast('Could not leave the waitlist. Try again.', 'error');
   } finally {
-    dom.leaveWaitlistBtn.disabled = false;
+    if (dom.leaveWaitlistBtn) dom.leaveWaitlistBtn.disabled = false;
   }
 }
 
 async function leaveRoom() {
-  if (!state.roomCode) {
-    showCodeScreen();
+  if (!state.roomCode || state.screen === 'code') {
+    window.location.replace('./');
     return;
   }
 
@@ -879,12 +930,7 @@ async function leaveRoom() {
   }
 
   if (state.screen === 'name') {
-    detachRoomListeners();
-    state.room = null;
-    state.lastRoom = null;
-    state.waitlisted = false;
-    state.joined = false;
-    showCodeScreen({ message: 'You left this room.' });
+    leaveRoomLocally({ goLanding: true, landingMessage: 'You left the room.' });
     return;
   }
 
@@ -894,25 +940,47 @@ async function leaveRoom() {
     dom.leaveRoomBtn.textContent = 'Leaving?';
   }
 
+  const roomCode = state.roomCode;
+  const playerId = state.playerId;
   try {
-    await backend.removePlayer(state.roomCode, state.playerId);
-  } catch {
-    // Best effort: local UI still leaves the room.
+    await backend.removePlayer(roomCode, playerId).catch(() => {});
+    leaveRoomLocally({ goLanding: true, landingMessage: 'You left the room.' });
   } finally {
-    detachRoomListeners();
-    state.room = null;
-    state.lastRoom = null;
-    state.joined = false;
-    state.waitlisted = false;
-    state.waitlistPosition = 0;
-    state.card = [];
-    state.marks = {};
-    resetDrawHeader();
     if (dom.leaveRoomBtn) {
       dom.leaveRoomBtn.disabled = false;
       dom.leaveRoomBtn.textContent = 'Leave room';
     }
-    showCodeScreen({ message: 'You left the room.' });
+  }
+}
+
+async function rerollCard() {
+  if (!state.roomCode || !state.joined) return;
+  if (state.room?.status !== 'lobby') {
+    showToast('Cards can only be randomized in the lobby.', 'info');
+    return;
+  }
+  if (dom.rerollCardBtn) {
+    dom.rerollCardBtn.disabled = true;
+    dom.rerollCardBtn.textContent = 'Randomizing...';
+  }
+  try {
+    const result = await backend.rerollPlayerCard(state.roomCode, state.playerId);
+    if (!result?.ok) {
+      showToast(result?.error === 'started' ? 'The game already started.' : 'Could not randomize your card.', 'error');
+      return;
+    }
+    showTopNotice('New card ready', { tone: 'success', key: `new-card-${Date.now()}` });
+    window.clearTimeout(state.newCardNoticeTimer);
+    state.newCardNoticeTimer = window.setTimeout(() => {
+      if (String(state.topNoticeKey || '').startsWith('new-card-')) hideTopNotice(state.topNoticeKey);
+    }, 2200);
+  } catch {
+    showToast('Could not randomize your card. Try again.', 'error');
+  } finally {
+    if (dom.rerollCardBtn) {
+      dom.rerollCardBtn.disabled = state.room?.status !== 'lobby';
+      dom.rerollCardBtn.textContent = 'Randomize';
+    }
   }
 }
 
@@ -1011,20 +1079,21 @@ function renderDrawHeader(room) {
 
 function renderRoundLabel(room) {
   const mode = normalizeMode(room.mode);
-  const name = getRoundName(mode, room.round);
-  let text = `Round ${room.round} · ${name}`;
-
-  if (room.status === 'lobby') text = 'Lobby · Waiting for host';
-  if (room.status === 'paused') text = `Paused · ${name}`;
-  if (room.status === 'roundOver') text = `BINGO! · ${name}`;
-  if (room.status === 'finished') text = 'Game over · Final scores';
-
-  dom.roundLabel.textContent = text;
+  const meta = getModeMeta(room.mode);
+  dom.roundLabel.textContent = room.status === 'lobby' ? 'Lobby' : meta.name;
   dom.roundLabel.dataset.state = room.status;
 
   const showPattern = mode === 'pattern' && room.status !== 'lobby';
   dom.playerPatternPreview.hidden = !showPattern;
   if (showPattern) renderMiniPattern(dom.playerPatternGrid, room.pattern);
+}
+function updateRerollButton(room) {
+  if (!dom.rerollCardBtn) return;
+  const canReroll = state.joined && room?.status === 'lobby';
+  dom.rerollCardBtn.hidden = !state.joined;
+  dom.rerollCardBtn.disabled = !canReroll;
+  dom.rerollCardBtn.title = canReroll ? '' : 'Cards can only be randomized in the lobby';
+  if (!dom.rerollCardBtn.disabled) dom.rerollCardBtn.textContent = 'Randomize';
 }
 
 function updateBingoButton(room, me) {
@@ -1068,6 +1137,76 @@ function updateBingoButton(room, me) {
   }
 }
 
+let speechUnlocked = false;
+
+function unlockSpeech() {
+  if (speechUnlocked) return;
+  try {
+    const synth = window.speechSynthesis;
+    const Ctor = window.SpeechSynthesisUtterance;
+    if (!synth || typeof Ctor !== 'function') return;
+    const utter = new Ctor('');
+    utter.volume = 0;
+    synth.speak(utter);
+    synth.cancel();
+    speechUnlocked = true;
+  } catch {
+    // Speech is optional.
+  }
+}
+
+function speakBingo() {
+  try {
+    const synth = window.speechSynthesis;
+    const Ctor = window.SpeechSynthesisUtterance;
+    if (!synth || typeof Ctor !== 'function') return;
+    synth.cancel();
+    const utter = new Ctor('Bingo!');
+    utter.rate = 0.95;
+    utter.pitch = 1;
+    utter.volume = 1;
+    utter.lang = 'en-US';
+    // Some browsers need a short delay after cancel() to speak reliably.
+    window.setTimeout(() => {
+      try { synth.speak(utter); } catch { /* optional */ }
+    }, 60);
+  } catch {
+    // Speech is optional.
+  }
+}
+
+function showTopNotice(message, { tone = 'warning', key = '' } = {}) {
+  if (!dom.playerTopNotice || !dom.playerTopNoticeText) return;
+  dom.playerTopNotice.hidden = false;
+  dom.playerTopNotice.classList.toggle('is-success', tone === 'success');
+  dom.playerTopNoticeText.textContent = message;
+  state.topNoticeKey = key;
+}
+
+function hideTopNotice(key = '') {
+  if (!dom.playerTopNotice) return;
+  if (key && state.topNoticeKey && state.topNoticeKey !== key) return;
+  dom.playerTopNotice.hidden = true;
+  dom.playerTopNotice.classList.remove('is-success');
+  state.topNoticeKey = '';
+}
+
+function renderPausedIndicator(room) {
+  const paused = room?.status === 'paused';
+  const key = paused ? `paused:${room?.pausedAt ?? '1'}` : '';
+  if (paused) {
+    window.clearTimeout(state.newCardNoticeTimer);
+    showTopNotice('Game paused by host', { tone: 'warning', key: 'paused' });
+    if (state.pauseToastKey !== key) {
+      state.pauseToastKey = key;
+      showToast('Game paused by host. You can still see your card.', 'info', 2400);
+    }
+    return;
+  }
+  state.pauseToastKey = '';
+  if (state.topNoticeKey === 'paused') hideTopNotice('paused');
+}
+
 function updatePlayerElapsed() {
   if (!dom.playerElapsed) return;
   const room = state.room;
@@ -1082,28 +1221,17 @@ function renderGame(room, me) {
   renderRoundLabel(room);
   renderCard(me.card, me.marks);
   renderFreeze(room);
+  if (room.status !== 'roundOver') state.lastAnnouncedBingoKey = '';
+  renderPausedIndicator(room);
   updateBingoButton(room, me);
+  updateRerollButton(room);
   updatePlayerElapsed();
   if (state.boardSheetOpen) renderBoardSheet(room);
 
   const mode = normalizeMode(room.mode);
   const modeMeta = getModeMeta(mode);
   const meta = getRoundMeta(room.round);
-  if (room.status === 'lobby') {
-    dom.cardInstruction.textContent = 'Waiting for the host to start…';
-  } else if (room.status === 'paused') {
-    dom.cardInstruction.textContent = 'Game paused — your card is safe.';
-  } else if (room.status === 'roundOver' || room.status === 'finished') {
-    dom.cardInstruction.textContent = 'Round frozen.';
-  } else if (mode === 'pattern') {
-    dom.cardInstruction.textContent = `Pattern mode · ${modeMeta.name}: tap called numbers as they appear.`;
-  } else if (mode === 'blackout') {
-    dom.cardInstruction.textContent = 'Blackout · fill the whole card to win.';
-  } else if (mode === 'normal') {
-    dom.cardInstruction.textContent = 'Normal · complete any one line to win.';
-  } else {
-    dom.cardInstruction.textContent = `Round ${room.round} · ${meta.name}: tap called numbers as they appear.`;
-  }
+  // Bottom instruction removed; status is shown in the top draw header / paused pill.
 }
 
 function makeSummaryRows(roundWinners) {
@@ -1212,6 +1340,11 @@ function renderFreeze(room) {
     const claim = room.claim;
     const winnerName = winner?.name || (claim?.round === room.round ? claim?.name : '');
     const title = winnerName ? `${winnerName} got ${roundName}!` : 'BINGO!';
+    const bingoKey = `${room.roomCode || state.roomCode || ''}:${room.status}:${room.round}:${winner?.name || claim?.name || ''}:${winner?.calledAt || claim?.claimedAt || ''}`;
+    if (state.lastAnnouncedBingoKey !== bingoKey) {
+      state.lastAnnouncedBingoKey = bingoKey;
+      speakBingo();
+    }
     showFreeze({
       mode: 'roundOver',
       eyebrow: `${roundName} winner`,
@@ -1230,17 +1363,7 @@ function renderFreeze(room) {
     return;
   }
 
-  if (room.status === 'paused') {
-    showFreeze({
-      mode: 'paused',
-      eyebrow: 'Hold tight',
-      icon: '⏸',
-      title: 'Game paused',
-      message: 'Your card is safely frozen. The host will bring it back.',
-    });
-    return;
-  }
-
+    // Paused: keep the card visible; show only a small indicator below the card.
   hideFreeze();
 }
 
@@ -1379,6 +1502,9 @@ function handleChangeRoom() {
 }
 
 function bindEvents() {
+  document.addEventListener('pointerdown', unlockSpeech, { passive: true });
+  document.addEventListener('keydown', unlockSpeech);
+
   dom.joinCodeInput.addEventListener('input', sanitizeCodeInput);
   dom.codeForm.addEventListener('submit', handleCodeSubmit);
   dom.playerNameInput.addEventListener('input', handleNameInput);
@@ -1392,6 +1518,9 @@ function bindEvents() {
   });
   dom.leaveRoomBtn?.addEventListener('click', () => {
     void leaveRoom();
+  });
+  dom.rerollCardBtn?.addEventListener('click', () => {
+    void rerollCard();
   });
   dom.bingoCard.addEventListener('click', (event) => {
     void handleCardTap(event);

@@ -841,6 +841,29 @@ test('simultaneous joins stop at exactly the shared player cap', async () => {
 });
 
 
+test('rerollPlayerCard resets the card and marks only in the lobby', () => {
+  const store = createStore();
+  store.createRoom('RERL1', lobbyRoom());
+  const card = [1, 16, 31, 46, 61, 2, 17, 32, 47, 62, 3, 18, 0, 48, 63, 4, 19, 34, 49, 64, 5, 20, 35, 50, 65];
+  const joined = store.joinRoom('RERL1', 'player-1', 'Mina', card);
+  assert.equal(joined.ok, true);
+  store.merge('rooms/RERL1', { 'players/player-1/marks': { 0: true, 1: true, 2: true } });
+
+  const before = store.read('rooms/RERL1/players/player-1');
+  assert.deepEqual(before.marks, { 0: true, 1: true, 2: true });
+
+  const rerolled = store.rerollPlayerCard('RERL1', 'player-1');
+  assert.deepEqual(rerolled, { ok: true });
+  const after = store.read('rooms/RERL1/players/player-1');
+  assert.notDeepEqual(after.card, card);
+  assert.equal(after.card[12], 0);
+  assert.deepEqual(after.marks, { 0: true });
+
+  store.startGame('RERL1');
+  assert.deepEqual(store.rerollPlayerCard('RERL1', 'player-1'), { ok: false, error: 'started' });
+  assert.deepEqual(store.rerollPlayerCard('NOPE1', 'player-1'), { ok: false, error: 'missing' });
+});
+
 test('removePlayer removes a joined player, frees capacity, and is idempotent', () => {
   const store = createStore();
   store.createRoom('KICK1', lobbyRoom());
@@ -870,6 +893,49 @@ test('removePlayer removes a joined player, frees capacity, and is idempotent', 
 
   assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
   assert.deepEqual(store.removePlayer('NOPE1', 'player-0'), { ok: false, error: 'missing' });
+});
+
+test('server rerollPlayerCard action rerolls only in lobby', async () => {
+  const store = createStore();
+  const server = createGameServer({ host: '127.0.0.1', port: 0, store });
+  await once(server.wss, 'listening');
+  const { port } = server.wss.address();
+
+  const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+  await once(socket, 'open');
+
+  const ask = (id, type, payload) =>
+    new Promise((resolve) => {
+      const onMessage = (raw) => {
+        const message = JSON.parse(raw.toString());
+        if (message.type !== 'result' || message.id !== id) return;
+        socket.off('message', onMessage);
+        resolve(message.value);
+      };
+      socket.on('message', onMessage);
+      socket.send(JSON.stringify({ type, id, ...payload }));
+    });
+
+  try {
+    store.createRoom('RERL2', lobbyRoom());
+    const card = [1, 16, 31, 46, 61, 2, 17, 32, 47, 62, 3, 18, 0, 48, 63, 4, 19, 34, 49, 64, 5, 20, 35, 50, 65];
+    const joined = store.joinRoom('RERL2', 'p1', 'Mina', card);
+    assert.equal(joined.ok, true);
+    store.merge('rooms/RERL2', { 'players/p1/marks': { 0: true, 1: true } });
+
+    const rerolled = await ask(1, 'rerollPlayerCard', { roomCode: 'RERL2', playerId: 'p1' });
+    assert.deepEqual(rerolled, { ok: true });
+
+    const room = store.read('rooms/RERL2');
+    assert.notDeepEqual(room.players.p1.card, card);
+    assert.deepEqual(room.players.p1.marks, { 0: true });
+
+    store.startGame('RERL2');
+    assert.deepEqual(await ask(2, 'rerollPlayerCard', { roomCode: 'RERL2', playerId: 'p1' }), { ok: false, error: 'started' });
+  } finally {
+    socket.close();
+    await server.close();
+  }
 });
 
 test('removePlayer clears an active claim owned by the removed player', () => {

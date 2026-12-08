@@ -1,240 +1,417 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#131632" />
-    <meta name="description" content="Your Bingo Night card. Mark called numbers and call BINGO." />
-    <title>Your card — Bingo Night</title>
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="stylesheet" href="/css/base.css" />
-    <link rel="stylesheet" href="/css/player.css" />
-  </head>
-  <body class="player-page">
-    <div id="connectionPill" class="connection-pill" role="status" aria-live="polite" hidden>
-      Reconnecting…
-    </div>
-    <div class="player-shell">
-      <main class="player-main">
-        <div class="player-topbar" id="playerTopbar">
-          <span class="player-topbar-spacer" aria-hidden="true"></span>
-          <button class="player-leave-btn" id="leaveRoomBtn" type="button" hidden>Leave room</button>
+    <head>
+        <meta charset="UTF-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1, viewport-fit=cover"
+        />
+        <meta name="theme-color" content="#131632" />
+        <meta
+            name="description"
+            content="Your Bingo Night card. Mark called numbers and call BINGO."
+        />
+        <title>Your card — Bingo Night</title>
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <link rel="stylesheet" href="/css/base.css" />
+        <link rel="stylesheet" href="/css/player.css" />
+    </head>
+    <body class="player-page">
+        <div
+            id="connectionPill"
+            class="connection-pill"
+            role="status"
+            aria-live="polite"
+            hidden
+        >
+            Reconnecting…
         </div>
-        <section class="player-screen code-screen" id="codeScreen">
-          <div class="screen-brand brand">
-            <span class="brand-mark" aria-hidden="true">B</span>
-            <span class="brand-name">Bingo Night <span>Find your table</span></span>
-          </div>
-          <div class="screen-card">
-            <span class="screen-eyebrow">Ready when you are</span>
-            <h1>Join the room</h1>
-            <p class="screen-subtitle">
-              Ask the host for the five-character code on the big screen.
-            </p>
-            <form class="player-form" id="codeForm" novalidate>
-              <div class="field">
-                <label for="joinCodeInput">Room code</label>
-                <input
-                  class="text-input code-input"
-                  id="joinCodeInput"
-                  name="roomCode"
-                  type="text"
-                  maxlength="5"
-                  autocomplete="off"
-                  autocapitalize="characters"
-                  spellcheck="false"
-                  placeholder="ABC12"
-                  required
-                />
-              </div>
-              <p class="form-error" id="codeError" role="alert" hidden></p>
-              <button class="btn btn-primary player-submit" type="submit">Find my room</button>
-            </form>
-            <a class="text-link player-home-link" href="/">Back to landing page</a>
-          </div>
-          <p class="screen-footnote">Same Wi-Fi as the host screen · No sign-in</p>
-        </section>
+        <div class="player-shell">
+            <main class="player-main">
+                <div class="player-topbar" id="playerTopbar">
+                    <span
+                        class="player-topbar-spacer"
+                        aria-hidden="true"
+                    ></span>
+                    <button
+                        class="player-leave-btn"
+                        id="leaveRoomBtn"
+                        type="button"
+                        hidden
+                    >
+                        Leave room
+                    </button>
+                </div>
+                <section class="player-screen code-screen" id="codeScreen">
+                    <div class="screen-brand brand">
+                        <span class="brand-mark" aria-hidden="true">B</span>
+                        <span class="brand-name"
+                            >Bingo Night <span>Find your table</span></span
+                        >
+                    </div>
+                    <div class="screen-card">
+                        <span class="screen-eyebrow">Ready when you are</span>
+                        <h1>Join the room</h1>
+                        <p class="screen-subtitle">
+                            Ask the host for the five-character code on the big
+                            screen.
+                        </p>
+                        <form class="player-form" id="codeForm" novalidate>
+                            <div class="field">
+                                <label for="joinCodeInput">Room code</label>
+                                <input
+                                    class="text-input code-input"
+                                    id="joinCodeInput"
+                                    name="roomCode"
+                                    type="text"
+                                    maxlength="5"
+                                    autocomplete="off"
+                                    autocapitalize="characters"
+                                    spellcheck="false"
+                                    placeholder="ABC12"
+                                    required
+                                />
+                            </div>
+                            <p
+                                class="form-error"
+                                id="codeError"
+                                role="alert"
+                                hidden
+                            ></p>
+                            <button
+                                class="btn btn-primary player-submit"
+                                type="submit"
+                            >
+                                Find my room
+                            </button>
+                        </form>
+                        <a class="player-back-link player-back-btn" href="./"
+                            >Back to landing page</a
+                        >
+                    </div>
+                    <p class="screen-footnote">
+                        Ask the host for the room code.
+                    </p>
+                </section>
 
-        <section class="player-screen name-screen" id="nameScreen" hidden>
-          <div class="screen-brand brand">
-            <span class="brand-mark" aria-hidden="true">B</span>
-            <span class="brand-name">Bingo Night <span>Room <b id="joinedRoomLabel">·····</b></span></span>
-          </div>
-          <div class="screen-card">
-            <span class="screen-eyebrow">Almost in</span>
-            <h1>What’s your name?</h1>
-            <p class="screen-subtitle">
-              Keep it short and sweet. This is how the room will cheer for you.
-            </p>
-            <form class="player-form" id="nameForm" novalidate>
-              <div class="field">
-                <label for="playerNameInput">Display name</label>
-                <input
-                  class="text-input"
-                  id="playerNameInput"
-                  name="playerName"
-                  type="text"
-                  maxlength="12"
-                  autocomplete="nickname"
-                  spellcheck="false"
-                  placeholder="e.g. Maria"
-                  required
-                />
-              </div>
-              <p class="name-counter"><span id="nameCounter">0</span> / 12</p>
-              <p class="form-error" id="nameError" role="alert" hidden></p>
-              <button class="btn btn-primary player-submit" id="joinRoomBtn" type="submit">
-                Grab my card
-              </button>
-            </form>
-            <button class="text-link" id="changeRoomBtn" type="button">Use a different room code</button>
-          </div>
-          <p class="screen-footnote">Your card appears only after you choose a name.</p>
-        </section>
-
-        <section class="player-screen waitlist-screen" id="waitlistScreen" hidden>
-          <div class="screen-brand brand">
-            <span class="brand-mark" aria-hidden="true">B</span>
-            <span class="brand-name">Bingo Night <span>Room <b id="waitlistRoomLabel">·····</b></span></span>
-          </div>
-          <div class="screen-card">
-            <span class="screen-eyebrow">Full house</span>
-            <h1>You’re on the waitlist</h1>
-            <p class="screen-subtitle">
-              All 50 seats are taken right now. Stay on this screen and you’ll be
-              seated automatically when a spot opens.
-            </p>
-            <div class="waitlist-position-card">
-              <span>Your position</span>
-              <strong id="waitlistPosition">#1</strong>
-            </div>
-            <p class="waitlist-note" id="waitlistNote">
-              Keep this page open. The host will see you in the lineup.
-            </p>
-            <button class="btn btn-ghost player-submit" id="leaveWaitlistBtn" type="button">
-              Leave waitlist
-            </button>
-          </div>
-        </section>
-
-        <section class="game-screen" id="gameScreen" hidden>
-          <div class="player-draw-header" id="playerDrawHeader" aria-live="polite">
-            <div class="draw-current" id="drawCurrentBall">
-              <span class="draw-current-letter" id="drawCurrentLetter">–</span>
-              <span class="draw-current-number" id="drawCurrentNumber">--</span>
-            </div>
-            <div class="draw-recent">
-              <div class="draw-recent-head">
-                <span class="draw-recent-label">Previous calls</span>
-                <button
-                  class="board-sheet-open"
-                  id="boardSheetOpenBtn"
-                  type="button"
-                  aria-label="Open the full 75-ball board"
-                  aria-haspopup="dialog"
+                <section
+                    class="player-screen name-screen"
+                    id="nameScreen"
+                    hidden
                 >
-                  +
-                </button>
-              </div>
-              <div class="draw-recent-balls" id="drawHistory"></div>
-              <p class="draw-waiting" id="drawWaiting">Waiting for the first draw</p>
-            </div>
-          </div>
+                    <div class="screen-brand brand">
+                        <span class="brand-mark" aria-hidden="true">B</span>
+                        <span class="brand-name"
+                            >Bingo Night
+                            <span
+                                >Room <b id="joinedRoomLabel">·····</b></span
+                            ></span
+                        >
+                    </div>
+                    <div class="screen-card">
+                        <span class="screen-eyebrow">Almost in</span>
+                        <h1>What’s your name?</h1>
+                        <p class="screen-subtitle">
+                            Keep it short and sweet. This is how the room will
+                            cheer for you.
+                        </p>
+                        <form class="player-form" id="nameForm" novalidate>
+                            <div class="field">
+                                <label for="playerNameInput"
+                                    >Display name</label
+                                >
+                                <input
+                                    class="text-input"
+                                    id="playerNameInput"
+                                    name="playerName"
+                                    type="text"
+                                    maxlength="12"
+                                    autocomplete="nickname"
+                                    spellcheck="false"
+                                    placeholder="e.g. Maria"
+                                    required
+                                />
+                            </div>
+                            <p class="name-counter">
+                                <span id="nameCounter">0</span> / 12
+                            </p>
+                            <p
+                                class="form-error"
+                                id="nameError"
+                                role="alert"
+                                hidden
+                            ></p>
+                            <button
+                                class="btn btn-primary player-submit"
+                                id="joinRoomBtn"
+                                type="submit"
+                            >
+                                Grab my card
+                            </button>
+                        </form>
+                        <button
+                            class="text-link"
+                            id="changeRoomBtn"
+                            type="button"
+                        >
+                            Use a different room code
+                        </button>
+                    </div>
+                    <p class="screen-footnote">
+                        Your card appears only after you choose a name.
+                    </p>
+                </section>
 
-          <div class="player-round-row">
-            <span class="player-round-label" id="roundLabel">Waiting room</span>
-            <span class="player-elapsed" id="playerElapsed">0:00</span>
-            <div class="player-pattern-preview" id="playerPatternPreview" hidden>
-              <span class="mini-pattern-label">Pattern</span>
-              <div class="mini-pattern" id="playerPatternGrid" aria-label="Winning pattern preview"></div>
-            </div>
-          </div>
+                <section
+                    class="player-screen waitlist-screen"
+                    id="waitlistScreen"
+                    hidden
+                >
+                    <div class="screen-brand brand">
+                        <span class="brand-mark" aria-hidden="true">B</span>
+                        <span class="brand-name"
+                            >Bingo Night
+                            <span
+                                >Room <b id="waitlistRoomLabel">·····</b></span
+                            ></span
+                        >
+                    </div>
+                    <div class="screen-card">
+                        <span class="screen-eyebrow">Full house</span>
+                        <h1>You’re on the waitlist</h1>
+                        <p class="screen-subtitle">
+                            All 50 seats are taken right now. Stay on this
+                            screen and you’ll be seated automatically when a
+                            spot opens.
+                        </p>
+                        <div class="waitlist-position-card">
+                            <span>Your position</span>
+                            <strong id="waitlistPosition">#1</strong>
+                        </div>
+                        <p class="waitlist-note" id="waitlistNote">
+                            Keep this page open. The host will see you in the
+                            lineup.
+                        </p>
+                        <button
+                            class="btn btn-ghost player-submit"
+                            id="leaveWaitlistBtn"
+                            type="button"
+                        >
+                            Leave waitlist
+                        </button>
+                    </div>
+                </section>
 
-          <div class="card-stage" id="cardStage">
-            <div class="player-card" id="playerCardWrap">
-              <div class="card-letter-row" aria-hidden="true">
-                <span>B</span><span>I</span><span>N</span><span>G</span><span>O</span>
-              </div>
-              <div class="bingo-card" id="bingoCard" role="grid" aria-label="Your bingo card"></div>
-            </div>
-            <p class="card-instruction" id="cardInstruction">Tap numbers as they’re called.</p>
-          </div>
-        </section>
+                <section class="game-screen" id="gameScreen" hidden>
+                    <div
+                        class="player-draw-header"
+                        id="playerDrawHeader"
+                        aria-live="polite"
+                    >
+                        <div class="draw-current" id="drawCurrentBall">
+                            <span
+                                class="draw-current-letter"
+                                id="drawCurrentLetter"
+                                >–</span
+                            >
+                            <span
+                                class="draw-current-number"
+                                id="drawCurrentNumber"
+                                >--</span
+                            >
+                        </div>
+                        <div class="draw-recent">
+                            <div class="draw-recent-head">
+                                <span class="draw-recent-label"
+                                    >Previous calls</span
+                                >
+                                <button
+                                    class="board-sheet-open"
+                                    id="boardSheetOpenBtn"
+                                    type="button"
+                                    aria-label="Open the full 75-ball board"
+                                    aria-haspopup="dialog"
+                                >
+                                    +
+                                </button>
+                            </div>
+                            <div
+                                class="draw-recent-balls"
+                                id="drawHistory"
+                            ></div>
+                            <p class="draw-waiting" id="drawWaiting">
+                                Waiting for the first draw
+                            </p>
+                        </div>
+                    </div>
 
-        <section class="player-screen closed-screen" id="closedScreen" hidden>
-          <div class="screen-brand brand">
-            <span class="brand-mark" aria-hidden="true">B</span>
-            <span class="brand-name">Bingo Night <span>That’s a wrap</span></span>
-          </div>
-          <div class="screen-card closed-card">
-            <span class="closed-icon" aria-hidden="true">✳</span>
-            <h1 id="closedTitle">Room closed</h1>
-            <p class="screen-subtitle" id="closedMessage">
-              The host closed the room. Thanks for playing!
-            </p>
-            <a class="btn btn-primary player-submit" href="/">Back to the lobby</a>
-          </div>
-        </section>
-      </main>
-    </div>
+                    <div class="player-round-row">
+                        <span class="player-round-label" id="roundLabel"
+                            >Waiting room</span
+                        >
+                        <span class="player-elapsed" id="playerElapsed"
+                            >0:00</span
+                        >
+                        <div
+                            class="player-pattern-preview"
+                            id="playerPatternPreview"
+                            hidden
+                        >
+                            <span class="mini-pattern-label">Pattern</span>
+                            <div
+                                class="mini-pattern"
+                                id="playerPatternGrid"
+                                aria-label="Winning pattern preview"
+                            ></div>
+                        </div>
+                    </div>
 
-    <div class="bingo-dock" id="bingoDock" hidden>
-      <button class="bingo-button" id="bingoBtn" type="button" disabled>
-        <span>BINGO</span>
-        <small id="bingoHint">Mark a winning pattern first</small>
-      </button>
-    </div>
+                    <div class="card-stage" id="cardStage">
+                        <div class="player-card" id="playerCardWrap">
+                            <div class="card-letter-row" aria-hidden="true">
+                                <span>B</span><span>I</span><span>N</span
+                                ><span>G</span><span>O</span>
+                            </div>
+                            <div
+                                class="bingo-card"
+                                id="bingoCard"
+                                role="grid"
+                                aria-label="Your bingo card"
+                            ></div>
+                        </div>
+                        <div class="player-card-actions">
+                            <div class="player-card-actions-spacer" aria-hidden="true"></div>
+                            <button
+                                class="player-reroll-btn"
+                                id="rerollCardBtn"
+                                type="button"
+                            >
+                                Randomize
+                            </button>
+                        </div>
+                    </div>
+                </section>
 
-    <div class="freeze-overlay" id="freezeOverlay" hidden>
-      <div class="freeze-confetti" aria-hidden="true">
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-      </div>
-      <section class="freeze-card" role="dialog" aria-modal="true" aria-labelledby="freezeTitle">
-        <span class="freeze-eyebrow" id="freezeEyebrow">Hold tight</span>
-        <div class="freeze-icon" id="freezeIcon" aria-hidden="true">⏸</div>
-        <h2 class="freeze-title" id="freezeTitle">Game paused</h2>
-        <p class="freeze-message" id="freezeMessage">Your card is safely frozen. The host will bring it back.</p>
-        <div class="summary-list" id="playerSummary" hidden></div>
-        <div class="overlay-pattern-preview" id="playerFinishPattern" hidden>
-          <span class="mini-pattern-label">Winning pattern</span>
-          <div class="mini-pattern" id="playerFinishPatternGrid" aria-label="Winning pattern preview"></div>
+                <section
+                    class="player-screen closed-screen"
+                    id="closedScreen"
+                    hidden
+                >
+                    <div class="screen-brand brand">
+                        <span class="brand-mark" aria-hidden="true">B</span>
+                        <span class="brand-name"
+                            >Bingo Night <span>That’s a wrap</span></span
+                        >
+                    </div>
+                    <div class="screen-card closed-card">
+                        <span class="closed-icon" aria-hidden="true">✳</span>
+                        <h1 id="closedTitle">Room closed</h1>
+                        <p class="screen-subtitle" id="closedMessage">
+                            The host closed the room. Thanks for playing!
+                        </p>
+                        <a class="btn btn-primary player-submit" href="/"
+                            >Back to the lobby</a
+                        >
+                    </div>
+                </section>
+            </main>
         </div>
-        <p class="freeze-waiting" id="playerWaitingNote" hidden>Waiting for the host…</p>
-      </section>
-    </div>
 
-    <div class="board-sheet" id="boardSheet" hidden>
-      <div class="board-sheet-backdrop" data-sheet-dismiss></div>
-      <section
-        class="board-sheet-panel"
-        id="boardSheetPanel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="boardSheetTitle"
-        tabindex="-1"
-      >
-        <button
-          class="board-sheet-handle"
-          id="boardSheetHandle"
-          type="button"
-          aria-label="Close full board"
-        ></button>
-        <header class="board-sheet-head">
-          <div>
-            <span class="board-sheet-kicker">Every number</span>
-            <h2 id="boardSheetTitle">Full board</h2>
-          </div>
-          <button class="board-sheet-close" id="boardSheetCloseBtn" type="button">Close</button>
-        </header>
-        <div class="board-sheet-grid" id="boardSheetGrid" aria-label="Bingo number board"></div>
-        <p class="board-sheet-foot" id="boardSheetFoot">0 of 75 called</p>
-      </section>
-    </div>
+        <div class="bingo-dock" id="bingoDock" hidden>
+            <button class="bingo-button" id="bingoBtn" type="button" disabled>
+                <span>BINGO</span>
+                <small id="bingoHint">Mark a winning pattern first</small>
+            </button>
+        </div>
 
-    <div class="toast" id="playerToast" role="status" aria-live="polite"></div>
-    <div class="sr-live" id="playerLive" aria-live="polite"></div>
+        <div class="freeze-overlay" id="freezeOverlay" hidden>
+            <div class="freeze-confetti" aria-hidden="true">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <section
+                class="freeze-card"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="freezeTitle"
+            >
+                <span class="freeze-eyebrow" id="freezeEyebrow"
+                    >Hold tight</span
+                >
+                <div class="freeze-icon" id="freezeIcon" aria-hidden="true">
+                    ⏸
+                </div>
+                <h2 class="freeze-title" id="freezeTitle">Game paused</h2>
+                <p class="freeze-message" id="freezeMessage">
+                    Your card is safely frozen. The host will bring it back.
+                </p>
+                <div class="summary-list" id="playerSummary" hidden></div>
+                <div
+                    class="overlay-pattern-preview"
+                    id="playerFinishPattern"
+                    hidden
+                >
+                    <span class="mini-pattern-label">Winning pattern</span>
+                    <div
+                        class="mini-pattern"
+                        id="playerFinishPatternGrid"
+                        aria-label="Winning pattern preview"
+                    ></div>
+                </div>
+                <p class="freeze-waiting" id="playerWaitingNote" hidden>
+                    Waiting for the host…
+                </p>
+            </section>
+        </div>
 
-    <script type="module" src="/js/player.js"></script>
-  </body>
+        <div class="board-sheet" id="boardSheet" hidden>
+            <div class="board-sheet-backdrop" data-sheet-dismiss></div>
+            <section
+                class="board-sheet-panel"
+                id="boardSheetPanel"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="boardSheetTitle"
+                tabindex="-1"
+            >
+                <button
+                    class="board-sheet-handle"
+                    id="boardSheetHandle"
+                    type="button"
+                    aria-label="Close full board"
+                ></button>
+                <header class="board-sheet-head">
+                    <div>
+                        <span class="board-sheet-kicker">Every number</span>
+                        <h2 id="boardSheetTitle">Full board</h2>
+                    </div>
+                    <button
+                        class="board-sheet-close"
+                        id="boardSheetCloseBtn"
+                        type="button"
+                    >
+                        Close
+                    </button>
+                </header>
+                <div
+                    class="board-sheet-grid"
+                    id="boardSheetGrid"
+                    aria-label="Bingo number board"
+                ></div>
+                <p class="board-sheet-foot" id="boardSheetFoot">
+                    0 of 75 called
+                </p>
+            </section>
+        </div>
+
+        <div
+            class="toast"
+            id="playerToast"
+            role="status"
+            aria-live="polite"
+        ></div>
+        <div class="sr-live" id="playerLive" aria-live="polite"></div>
+
+        <script type="module" src="/js/player.js"></script>
+    </body>
 </html>

@@ -31,6 +31,7 @@ import {
   normalizeMode,
   normalizeName,
   normalizePattern,
+  pickRandomPatternPreset,
   normalizeRoomCode,
   numberToLetter,
   shuffle,
@@ -94,6 +95,7 @@ const dom = {
   patternGrid: $('patternGrid'),
   patternPresets: $('patternPresets'),
   patternHint: $('patternHint'),
+  randomPatternBtn: $('randomPatternBtn'),
   clearPatternBtn: $('clearPatternBtn'),
   drawModeValue: $('drawModeValue'),
   drawModeToggle: $('drawModeToggle'),
@@ -329,6 +331,15 @@ function setupPatternEditor() {
       return;
     }
     state.patternDraft = [];
+    void persistModeDraft();
+    renderModePicker(room);
+  });
+
+  dom.randomPatternBtn?.addEventListener('click', () => {
+    const room = state.room;
+    if (!room || room.status !== 'lobby' || normalizeMode(state.modeDraft) !== 'pattern') return;
+    const pick = pickRandomPatternPreset();
+    state.patternDraft = normalizePattern(pick?.cells ?? []);
     void persistModeDraft();
     renderModePicker(room);
   });
@@ -785,6 +796,7 @@ function renderModePicker(room) {
 
   const valid = isValidPattern(pattern);
   dom.clearPatternBtn.disabled = !inLobby || pattern.length === 0;
+  if (dom.randomPatternBtn) dom.randomPatternBtn.disabled = !inLobby || mode !== 'pattern';
   dom.patternHint.classList.toggle('is-error', mode === 'pattern' && !valid);
   dom.patternHint.textContent =
     mode === 'pattern' && !valid
@@ -898,7 +910,7 @@ function renderPlayers(room) {
   if (dom.lobbyPlayerCount) dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
   if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
 
-  const renderKey = `${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}|${waitlist
+  const renderKey = `${state.room?.status ?? ''}|${state.kickingPlayerId ?? ''}|${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}|${waitlist
     .map(([id, entry]) => `${id}:${entry.name}`)
     .join('|')}`;
   if (renderKey === state.playerRenderKey) return;
@@ -929,8 +941,10 @@ function renderPlayers(room) {
       kick.className = 'player-kick';
       kick.dataset.kickPlayer = id;
       kick.dataset.kickName = normalizeName(player.name) || 'Player';
+      const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
       kick.textContent = state.kickingPlayerId === id ? 'Kicking?' : 'Kick';
-      kick.disabled = state.kickingPlayerId === id;
+      kick.disabled = state.kickingPlayerId === id || !canKick;
+      kick.title = canKick ? '' : 'Pause the game to kick players';
       kick.setAttribute('aria-label', `Kick ${normalizeName(player.name) || 'player'}`);
       row.append(avatar, name, kick);
       target.append(row);
@@ -1764,6 +1778,10 @@ async function rejectClaim(room, reason) {
 
 async function handleKickPlayer(playerId, name) {
   if (!state.roomCode || !playerId || state.kickingPlayerId) return;
+  if (!['paused', 'lobby'].includes(state.room?.status)) {
+    showToast('You can only kick players in the lobby or while paused.', 'info');
+    return;
+  }
   const label = normalizeName(name) || 'this player';
   const confirmed = await askConfirm({
     title: 'Kick this player?',
