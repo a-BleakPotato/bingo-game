@@ -1,6 +1,6 @@
 # Bingo Night
 
-A local-first, realtime multiplayer bingo game for one host screen and up to **50 players** on the same Wi-Fi. Players use their phones, the host uses a laptop connected to a TV or projector, and every card, mark, call, and claim syncs through a small WebSocket server running on the host machine.
+A local-first, realtime multiplayer bingo game for one host screen and up to **50 players**. Players use their phones, the host uses a laptop/TV screen, and every card, mark, call, and claim syncs through the app backend (local WebSocket server or Firebase).
 
 The server allows at most **5 active rooms** at a time. A sixth room is rejected with **“All 5 rooms are in use. Try again when a host closes their room.”** Closing a room frees its slot immediately. See [Room lifecycle](#room-lifecycle).
 
@@ -13,7 +13,7 @@ The default flow needs **only Node.js** — no Firebase account, emulator, Java 
 - **Node.js 18 or newer** (Node 20/22 LTS recommended)
 - npm 9+
 - A modern browser on the host machine and on each player's phone
-- Everyone on the **same Wi-Fi / LAN** as the host
+- Players can open the join link/code shared by the host
 
 No Java, Firebase CLI, or cloud project is required for `npm run dev`.
 
@@ -130,7 +130,12 @@ Both backends clamp every interval write to `MIN_INTERVAL_SEC = 5`–`MAX_INTERV
 
 Switching **Auto → Manual** stops the timer. Switching **Manual → Auto** waits for the host to press **Start Auto Draw** again rather than resuming on its own. **Pause** and **Resume** work in both modes. Auto-draw keeps running between Classic rounds and stops when a valid claim wins the round.
 
-### Host shortcuts (hidden)
+### Host room controls
+
+- The host can remove a joined player or waitlisted entry from the room. Kick is available in the lobby and while the game is paused.
+- In **Pattern** mode, the host can use **Randomize pattern** to pick a random preset before starting.
+
+## Host shortcuts (hidden)
 
 The host screen listens for two keys while a game is running, but the UI no longer shows shortcut hints, badges, or helper text:
 
@@ -188,7 +193,13 @@ elapsed = (now | pausedAt | finishedAt) - startedAt - pausedTotalMs
 
 The timer starts with the first round, freezes while paused, continues across Classic rounds, stops when the game finishes, and resets on **Restart game** / **Start Another Game**. It survives host and player reloads because it is derived from room state rather than a local stopwatch.
 
-### Player full-board sheet
+### Player controls
+
+- **Leave room** is a small top-right button on the player screen (name, waitlist, and game states). Leaving removes the player or waitlist entry from the room and returns to the landing page.
+- **Randomize** appears below the card (right-aligned) during the lobby. It generates a fresh card (and resets marks) and is disabled once the game starts. A top-of-screen popup confirms the new card.
+- When the host pauses the game, players see a small paused indicator below their card but can still view their card.
+
+## Player full-board sheet
 
 A large **+** button next to the player's recent-calls strip opens a full 75-ball B/I/N/G/O sheet. The button is sized for touch (>=48px target, clear border/contrast/pressed/focus states) and sits beside the horizontally scrollable recent-calls strip without squeezing it. Called numbers are highlighted, the latest call is emphasized, and uncalled numbers are dimmed. The sheet updates live while it is open, and it can be dismissed with the backdrop, the swipe-down handle, the close button, or **Esc**. It traps focus and uses `aria-modal`, safe-area padding, and the same styling on both backends. It never marks a card, blocks draws, or interferes with BINGO claims and game overlays.
 
@@ -425,7 +436,7 @@ You opened the host page through `localhost` or `127.0.0.1`. Use the LAN URL pri
 
 ### A phone cannot open the LAN URL or the game stays on “Reconnecting…”
 
-- Confirm the phone and host are on the **same network**. Guest Wi-Fi networks often isolate clients from each other (“AP isolation” / “client isolation”); use the main Wi-Fi or a phone hotspot instead.
+- Confirm the phone and host can reach the same host URL. Some guest networks isolate clients from each other ("AP isolation" / "client isolation"); use a network that allows devices to reach the host.
 - Check the host firewall. On Windows, allow **Node.js** on **Private networks** for ports **5173** and **3001**. If a Windows Firewall prompt appears when starting `npm run dev`, choose **Allow access**.
 - Some VPNs and “public” Wi-Fi profiles block inbound connections. Disconnect the VPN or set the network profile to **Private**.
 - Try the host's IP directly from the phone's browser: `http://<LAN-IP>:5173`.
@@ -497,7 +508,7 @@ Only relevant for `npm run dev:firebase`:
 16. **A BINGO claim is final for the round.** Once validated, the round stops. Classic continues only when the host presses the next-round control; Normal, Blackout, and Pattern go straight to the final overlay.
 17. **Restart game and Start Another Game reset cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update, the game number increments, elapsed timers reset, and waitlisted players fill any open seats. Players may join again while the room is back in the lobby.
 18. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
-19. **Wi-Fi is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.
+19. **The network is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.
 20. **Firebase is optional.** The default local flow never loads the Firebase SDK or its config. Firebase mode requires the config file, Anonymous Auth, published rules, and the emulator or a real project.
 21. **The announcer is host-side only.** Spoken calls use the host browser's `speechSynthesis`; voice availability and pronunciation vary by browser and operating system. Announcer settings live in the host browser's `localStorage` and are not part of room state.
 22. **The waitlist caps at 50.** Names must be unique across seated players and the queue. Promotion happens only when the room returns to the lobby, in `joinedAt` order, and waitlisted players never keep a room alive.

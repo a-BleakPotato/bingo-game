@@ -209,6 +209,10 @@ export function createGameServer({
             sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId));
             break;
           }
+          case 'rerollPlayerCard': {
+            sendResult(ws, id, store.rerollPlayerCard(message.roomCode, message.playerId));
+            break;
+          }
           case 'claimRound': {
             sendResult(
               ws,

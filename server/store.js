@@ -400,6 +400,19 @@ export function createStore({
     return { ok: true };
   }
 
+
+  function rerollPlayerCard(roomCode, playerId) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (room.status !== 'lobby') return { ok: false, error: 'started' };
+    if (!isPlainObject(room.players?.[playerId])) return { ok: false, error: 'player' };
+    const card = generateCard();
+    publish(applyMerge(`rooms/${roomCode}`, {
+      [`players/${playerId}/card`]: card,
+      [`players/${playerId}/marks`]: { 0: true },
+    }));
+    return { ok: true };
+  }
   function removePlayer(roomCode, playerId) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
@@ -961,6 +974,7 @@ export function createStore({
     joinWaitlist,
     leaveWaitlist,
     removePlayer,
+    rerollPlayerCard,
     claimRound,
     drawBall,
     startAutoDraw,

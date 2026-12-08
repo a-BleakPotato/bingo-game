@@ -283,6 +283,8 @@ export function createLocalBackend() {
       request('joinWaitlist', { roomCode, playerId, name }),
     leaveWaitlist: (roomCode, playerId) =>
       request('leaveWaitlist', { roomCode, playerId }),
+    rerollPlayerCard: (roomCode, playerId) =>
+      request('rerollPlayerCard', { roomCode, playerId }),
     removePlayer: async (roomCode, playerId) => {
       // Compose from generic primitives so this works even if the running local
       // server predates the removePlayer action.
