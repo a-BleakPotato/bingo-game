@@ -206,7 +206,7 @@ export function createGameServer({
             break;
           }
           case 'removePlayer': {
-            sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId));
+            sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId, message.reason || 'host'));
             break;
           }
           case 'rerollPlayerCard': {
@@ -267,6 +267,29 @@ export function createGameServer({
           }
           case 'setInterval': {
             sendResult(ws, id, store.setInterval(message.roomCode, message.intervalSec));
+            break;
+          }
+
+          case 'setRoomAnnouncer': {
+            sendResult(ws, id, store.setRoomAnnouncer(message.roomCode, message.announcer));
+            break;
+          }
+
+          case 'registerPlayerPresence': {
+            const roomCode = normalizeRoomCode(message.roomCode);
+            const playerId = typeof message.playerId === 'string' ? message.playerId.trim() : '';
+            if (roomCode && playerId) ws.playerPresence = { roomCode, playerId };
+            sendResult(ws, id, store.registerPlayerPresence(roomCode, playerId));
+            break;
+          }
+
+          case 'heartbeatPlayerPresence': {
+            sendResult(ws, id, store.heartbeatPlayer(message.roomCode, message.playerId));
+            break;
+          }
+
+          case 'touchPlayerActivity': {
+            sendResult(ws, id, store.touchPlayerActivity(message.roomCode, message.playerId, Number(message.at) || Date.now()));
             break;
           }
           case 'finalizeClaim': {

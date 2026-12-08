@@ -1,7 +1,10 @@
 import { getBackend } from './backend/index.js';
 import { getElapsedMs, formatElapsed } from './elapsed.js';
 import { requestFullscreenSafe, setupFullscreenToggle } from './fullscreen.js';
-import { HOST_GRACE_MS } from './limits.js';
+import { createAudioManager } from './audio.js';
+import { createConfirmModal } from './modal.js';
+import { announcementText, collectNewWinAnnouncements, logAnnouncerDecision, sanitizeSpeechName, winAnnouncementText } from './announcer.js';
+import { INACTIVITY_PROMPT_MS, INACTIVITY_REMOVE_MS, PRESENCE_HEARTBEAT_MS } from './limits.js';
 import {
   COLUMNS,
   FREE_INDEX,
@@ -46,7 +49,19 @@ const dom = {
   waitlistPosition: $('waitlistPosition'),
   waitlistNote: $('waitlistNote'),
   leaveWaitlistBtn: $('leaveWaitlistBtn'),
-  leaveRoomBtn: $('leaveRoomBtn'),
+  playerSettingsBtn: $('playerSettingsBtn'),
+  playerSettingsSheet: $('playerSettingsSheet'),
+  playerSettingsPanel: $('playerSettingsPanel'),
+  playerSettingsCloseBtn: $('playerSettingsCloseBtn'),
+  muteSoundsToggle: $('muteSoundsToggle'),
+  muteMusicToggle: $('muteMusicToggle'),
+  settingsLeaveBtn: $('settingsLeaveBtn'),
+  soundHint: $('soundHint'),
+  soundHintBtn: $('soundHintBtn'),
+  soundHintDismissBtn: $('soundHintDismissBtn'),
+  inactivityOverlay: $('inactivityOverlay'),
+  inactivityCountdown: $('inactivityCountdown'),
+  inactivityStayBtn: $('inactivityStayBtn'),
   playerTopNotice: $('playerTopNotice'),
   playerTopNoticeText: $('playerTopNoticeText'),
   rerollCardBtn: $('rerollCardBtn'),
@@ -99,6 +114,7 @@ const state = {
   lastRoom: null,
   roomUnsub: null,
   connectionUnsub: null,
+  presenceUnsub: null,
   everConnected: false,
   wasDisconnected: false,
   joined: false,
@@ -131,6 +147,30 @@ const state = {
   clockSyncedAt: 0,
   elapsedText: '',
   fullscreenButton: null,
+
+  // settings / audio / speech
+  audio: null,
+  confirmModal: null,
+  settingsSheetOpen: false,
+  settingsSheetPreviousFocus: null,
+  soundHintDismissed: false,
+  speechUnlocked: false,
+  speechPrimedForRestore: false,
+  lastSpokenDrawKey: '',
+  winSpeechTracker: { primed: false, seen: new Set() },
+  announcerRoomConfig: null,
+
+  // inactivity
+  lastActiveAt: Date.now(),
+  inactivityPromptShownAt: 0,
+  inactivityTickTimer: null,
+  inactivityCountdownTimer: null,
+  inactivityRemoving: false,
+
+  // presence
+  presenceHeartbeatTimer: null,
+  lastPresenceActivityWriteAt: 0,
+  restoredSession: false,
 };
 
 function makeId() {
@@ -155,6 +195,34 @@ function getPlayerId() {
 }
 
 let backend = null;
+
+const REMOVAL_MARKER_KEY = 'bingoNight.removedSession';
+
+function readRemovalMarker() {
+  try {
+    const raw = localStorage.getItem(REMOVAL_MARKER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch { return null; }
+}
+function writeRemovalMarker(marker) {
+  try { localStorage.setItem(REMOVAL_MARKER_KEY, JSON.stringify(marker)); } catch {}
+}
+function clearRemovalMarker() {
+  try { localStorage.removeItem(REMOVAL_MARKER_KEY); } catch {}
+}
+
+function removalMessage(reason) {
+  switch (reason) {
+    case 'inactive': return 'You were removed from the room due to inactivity.';
+    case 'ghost': return 'You were disconnected for too long.';
+    case 'left': return 'You left the room.';
+    case 'host': return 'The host removed you from the room.';
+    default: return 'You were removed from this room.';
+  }
+}
 
 function serverNow() {
   return Date.now() + state.serverOffset;
@@ -693,7 +761,7 @@ function handleRoomSnapshot(room) {
     const bingoKey = `${room.roomCode || state.roomCode || ''}:${status}:${room.round}:${winner?.name || claim?.name || ''}:${winner?.calledAt || claim?.claimedAt || ''}`;
     if (state.lastAnnouncedBingoKey !== bingoKey) {
       state.lastAnnouncedBingoKey = bingoKey;
-      speakBingo();
+      // win speech handled by announceWinsFromRoom()
     }
   }
   state.lastRoomStatus = status;
@@ -879,22 +947,44 @@ async function joinRoom(event) {
   }
 }
 
-function leaveRoomLocally({ message = '', goLanding = false, landingMessage = '' } = {}) {
-  detachRoomListeners();
+function clearTransientUi() {
+  closeBoardSheet();
+  closeSettingsSheet();
+  hideInactivityPrompt();
+  hideSoundHint();
+  cancelSpeech();
+  stopPresence();
+  stopInactivityWatch();
+  window.clearTimeout(state.toastTimer);
+  window.clearTimeout(state.newCardNoticeTimer);
+}
+
+function leaveRoomLocally({ message = '', goLanding = false, landingMessage = '', removalReason = null, removed = false } = {}) {
   const code = state.roomCode;
+  const playerId = state.playerId;
+  clearTransientUi();
+  detachRoomListeners();
   clearLocalRoomState(code);
+  if (removed && code && playerId) {
+    writeRemovalMarker({ roomCode: code, playerId, reason: removalReason || 'left', at: Date.now() });
+  } else if (!removed) {
+    clearRemovalMarker();
+  }
   state.room = null;
   state.lastRoom = null;
   state.joined = false;
   state.waitlisted = false;
   state.waitlistPosition = 0;
-  state.card = [];
-  state.marks = {};
   state.roomCode = null;
+  state.renderedCardKey = '';
+  state.lastRoundKey = '';
+  state.lastSpokenDrawKey = '';
+  state.drawAnnouncePrimed = false;
+  state.winSpeechTracker = { primed: false, seen: new Set() };
   resetDrawHeader();
   if (goLanding) {
     try {
-      sessionStorage.setItem('bingoNight.flash', landingMessage || message || 'You left the room.');
+      sessionStorage.setItem(FLASH_KEY, landingMessage || message || 'You left the room.');
     } catch {}
     window.location.replace('./');
     return;
@@ -902,55 +992,60 @@ function leaveRoomLocally({ message = '', goLanding = false, landingMessage = ''
   showCodeScreen({ message, preserveCode: false });
 }
 
-async function leaveWaitlist() {
-  if (!state.roomCode) {
-    showCodeScreen();
-    return;
-  }
-  if (dom.leaveWaitlistBtn) dom.leaveWaitlistBtn.disabled = true;
-  try {
-    await backend.leaveWaitlist(state.roomCode, state.playerId).catch(() => {});
-    leaveRoomLocally({ goLanding: true, landingMessage: 'You left the waitlist.' });
-  } catch {
-    showToast('Could not leave the waitlist. Try again.', 'error');
-  } finally {
-    if (dom.leaveWaitlistBtn) dom.leaveWaitlistBtn.disabled = false;
-  }
-}
-
-async function leaveRoom() {
+async function performLeave(reason = 'left', { confirm = true } = {}) {
   if (!state.roomCode || state.screen === 'code') {
     window.location.replace('./');
     return;
   }
-
-  if (state.screen === 'waitlist') {
-    await leaveWaitlist();
-    return;
-  }
-
-  if (state.screen === 'name') {
-    leaveRoomLocally({ goLanding: true, landingMessage: 'You left the room.' });
-    return;
-  }
-
-  if (state.screen !== 'game') return;
-  if (dom.leaveRoomBtn) {
-    dom.leaveRoomBtn.disabled = true;
-    dom.leaveRoomBtn.textContent = 'Leaving?';
+  if (confirm) {
+    const ok = await askConfirm({
+      title: 'Leave this room?',
+      message: "You'll lose your card and your seat.",
+      confirmLabel: 'Leave',
+      cancelLabel: 'Cancel',
+      tone: 'danger',
+    });
+    if (!ok) return;
   }
 
   const roomCode = state.roomCode;
   const playerId = state.playerId;
   try {
-    await backend.removePlayer(roomCode, playerId).catch(() => {});
-    leaveRoomLocally({ goLanding: true, landingMessage: 'You left the room.' });
-  } finally {
-    if (dom.leaveRoomBtn) {
-      dom.leaveRoomBtn.disabled = false;
-      dom.leaveRoomBtn.textContent = 'Leave room';
+    if (state.screen === 'waitlist') {
+      // Prefer removePlayer for tombstone semantics; fall back to leaveWaitlist.
+      let result = null;
+      try { result = await backend.removePlayer(roomCode, playerId, reason); } catch {}
+      if (!result) {
+        try { await backend.leaveWaitlist(roomCode, playerId); result = { ok: true, removed: true }; } catch {}
+      }
+      if (result?.ok === false && result.error === 'pending-claim') {
+        showToast('A BINGO claim is being checked. Try again in a moment.', 'info');
+        return;
+      }
+      leaveRoomLocally({ goLanding: true, landingMessage: removalMessage('left'), removed: true, removalReason: reason });
+      return;
     }
+
+    // Lobby/name/game: remove self (idempotent, tombstone).
+    let result = null;
+    try { result = await backend.removePlayer(roomCode, playerId, reason); } catch {}
+    if (result?.ok === false && result.error === 'pending-claim') {
+      showToast('A BINGO claim is being checked. Try again in a moment.', 'info');
+      return;
+    }
+    // If room is gone or missing, treat as success.
+    leaveRoomLocally({ goLanding: true, landingMessage: removalMessage('left'), removed: true, removalReason: reason });
+  } catch {
+    showToast('Could not leave the room. Try again.', 'error');
   }
+}
+
+async function leaveWaitlist() {
+  await performLeave('left', { confirm: false });
+}
+
+async function leaveRoom() {
+  await performLeave('left', { confirm: true });
 }
 
 async function rerollCard() {
@@ -1137,41 +1232,140 @@ function updateBingoButton(room, me) {
   }
 }
 
-let speechUnlocked = false;
+function speechSupported() {
+  try {
+    return Boolean(window.speechSynthesis && typeof window.SpeechSynthesisUtterance === 'function');
+  } catch { return false; }
+}
 
-function unlockSpeech() {
-  if (speechUnlocked) return;
+function getVoicesSafe() {
+  try { return window.speechSynthesis?.getVoices?.() ?? []; } catch { return []; }
+}
+
+function pickVoice(config) {
+  const voices = getVoicesSafe();
+  if (!voices.length) return null;
+  const uri = config?.voiceURI || '';
+  const name = config?.voiceName || '';
+  const lang = (config?.lang || '').toLowerCase();
+  return (
+    (uri && voices.find((v) => v.voiceURI === uri)) ||
+    (name && voices.find((v) => v.name === name)) ||
+    (lang && voices.find((v) => String(v.lang || '').toLowerCase() === lang)) ||
+    (lang && voices.find((v) => String(v.lang || '').toLowerCase().startsWith(lang.split('-')[0]))) ||
+    voices.find((v) => String(v.lang || '').toLowerCase().startsWith('en')) ||
+    voices[0] ||
+    null
+  );
+}
+
+function showSoundHint() {
+  if (state.soundHintDismissed || !dom.soundHint) return;
+  if (state.audio?.isSoundsMuted?.()) return;
+  dom.soundHint.hidden = false;
+}
+function hideSoundHint() { if (dom.soundHint) dom.soundHint.hidden = true; }
+
+function unlockSpeech({ fromGesture = false } = {}) {
+  if (!speechSupported()) return;
+  if (state.speechUnlocked) {
+    if (fromGesture) hideSoundHint();
+    return;
+  }
   try {
     const synth = window.speechSynthesis;
     const Ctor = window.SpeechSynthesisUtterance;
-    if (!synth || typeof Ctor !== 'function') return;
-    const utter = new Ctor('');
+    const utter = new Ctor(''); // silent/empty unlock utterance
     utter.volume = 0;
+    let started = false;
+    utter.onstart = () => { started = true; state.speechUnlocked = true; hideSoundHint(); };
+    utter.onend = () => { if (started) { state.speechUnlocked = true; hideSoundHint(); } };
+    utter.onerror = () => { if (fromGesture) showSoundHint(); };
     synth.speak(utter);
-    synth.cancel();
-    speechUnlocked = true;
+    // If browser accepted call during a gesture, treat as unlocked; onstart may be async.
+    if (fromGesture) {
+      state.speechUnlocked = true;
+      window.setTimeout(() => {
+        // if it never started and we're muted off/not speaking, show hint on next attempt; don't nag now
+      }, 0);
+    }
   } catch {
-    // Speech is optional.
+    if (fromGesture) showSoundHint();
   }
 }
 
-function speakBingo() {
+function cancelSpeech() {
+  try { window.speechSynthesis?.cancel?.(); } catch {}
+}
+
+function speakText(text, { kind = 'ball', priority = 1, meta = {} } = {}) {
+  if (state.audio?.isSoundsMuted?.()) {
+    logAnnouncerDecision('skipped', { kind, reason: 'muted', ...meta });
+    return false;
+  }
+  if (!speechSupported()) {
+    logAnnouncerDecision('skipped', { kind, reason: 'unsupported', ...meta });
+    return false;
+  }
+  if (!state.speechUnlocked) {
+    showSoundHint();
+    logAnnouncerDecision('skipped', { kind, reason: 'not-unlocked', ...meta });
+    return false;
+  }
   try {
     const synth = window.speechSynthesis;
     const Ctor = window.SpeechSynthesisUtterance;
-    if (!synth || typeof Ctor !== 'function') return;
-    synth.cancel();
-    const utter = new Ctor('Bingo!');
-    utter.rate = 0.95;
-    utter.pitch = 1;
-    utter.volume = 1;
-    utter.lang = 'en-US';
-    // Some browsers need a short delay after cancel() to speak reliably.
+    // Win has priority: cancel in-flight ball.
+    try { synth.cancel(); } catch {}
+    const utter = new Ctor(text);
+    const config = state.announcerRoomConfig || {};
+    const voice = pickVoice(config);
+    if (voice) {
+      utter.voice = voice;
+      utter.lang = voice.lang || config.lang || 'en-US';
+    } else {
+      utter.lang = config.lang || 'en-US';
+    }
+    utter.rate = Math.min(1.4, Math.max(0.6, Number(config.rate) || 0.9));
+    let started = false;
+    utter.onstart = () => { started = true; hideSoundHint(); logAnnouncerDecision('spoken', { kind, priority, text, ...meta }); };
+    utter.onerror = (e) => { logAnnouncerDecision('skipped', { kind, reason: e?.error || 'error', ...meta }); if (!started) showSoundHint(); };
+    // Some browsers need a small delay after cancel() to speak reliably.
     window.setTimeout(() => {
-      try { synth.speak(utter); } catch { /* optional */ }
+      try { synth.speak(utter); } catch (err) { logAnnouncerDecision('skipped', { kind, reason: 'speak-threw', ...meta }); }
     }, 60);
+    return true;
   } catch {
-    // Speech is optional.
+    logAnnouncerDecision('skipped', { kind, reason: 'exception', ...meta });
+    return false;
+  }
+}
+
+function announceBallFromRoom(room) {
+  const current = room?.current;
+  if (!current) return;
+  const gameNumber = Number(room?.gameNumber ?? 1);
+  const drawnLen = Array.isArray(room?.drawn) ? room.drawn.length : 0;
+  const key = `${gameNumber}:${drawnLen}:${current.letter ?? ''}-${current.number ?? ''}`;
+  if (!state.drawAnnouncePrimed) {
+    // Prime from current snapshot; never speak historical ball.
+    state.lastSpokenDrawKey = key;
+    state.drawAnnouncePrimed = true;
+    return;
+  }
+  if (!key || key === state.lastSpokenDrawKey) return;
+  state.lastSpokenDrawKey = key;
+  const letter = current.letter || numberToLetter(current.number);
+  speakText(announcementText(letter, current.number), {
+    kind: 'ball', priority: 1, meta: { gameNumber, round: room?.round, number: current.number, letter }
+  });
+}
+
+function announceWinsFromRoom(room) {
+  const decisions = collectNewWinAnnouncements(room, state.winSpeechTracker);
+  for (const d of decisions) {
+    if (!d.announce) continue;
+    speakText(winAnnouncementText(d.name), { kind: 'win', priority: 2, meta: { gameNumber: d.gameNumber, round: d.round, name: sanitizeSpeechName(d.name) } });
   }
 }
 
@@ -1343,7 +1537,7 @@ function renderFreeze(room) {
     const bingoKey = `${room.roomCode || state.roomCode || ''}:${room.status}:${room.round}:${winner?.name || claim?.name || ''}:${winner?.calledAt || claim?.claimedAt || ''}`;
     if (state.lastAnnouncedBingoKey !== bingoKey) {
       state.lastAnnouncedBingoKey = bingoKey;
-      speakBingo();
+      // win speech handled by announceWinsFromRoom()
     }
     showFreeze({
       mode: 'roundOver',

@@ -43,6 +43,23 @@
             ".validate": "!newData.exists() || (newData.hasChildren(['name', 'joinedAt']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12 && newData.child('joinedAt').isNumber() && (!data.exists() || data.parent().parent().child('status').val() != 'lobby') && (data.exists() || (root.child('rooms/' + $roomCode + '/playerCount').val() + root.child('rooms/' + $roomCode + '/waitlist').numChildren() < 50)))"
           }
         },
+        "removedPlayers": {
+          ".write": "auth != null && (auth.uid === data.parent().child('hostId').val() || auth.uid === newData.child('playerId').val() || auth.uid === $roomId)",
+          "$playerId": {
+            ".write": "auth != null && (auth.uid === root.child('rooms').child($roomId).child('hostId').val() || auth.uid === $playerId)",
+            ".validate": "newData.val() == null || (newData.hasChildren(['reason','at']) && newData.child('reason').isString() && newData.child('at').isNumber() && (newData.child('reason').val() == 'left' || newData.child('reason').val() == 'inactive' || newData.child('reason').val() == 'ghost' || newData.child('reason').val() == 'host'))",
+            "$other": { ".validate": false }
+          }
+        },
+        "announcer": {
+          ".write": "auth != null && auth.uid === data.parent().child('hostId').val()",
+          ".validate": "newData.hasChildren()",
+          "voiceURI": { ".validate": "newData.isString() && newData.val().length <= 200" },
+          "voiceName": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "lang": { ".validate": "newData.isString() && newData.val().length <= 32" },
+          "rate": { ".validate": "newData.isNumber() && newData.val() >= 0.6 && newData.val() <= 1.4" },
+          "$other": { ".validate": false }
+        },
         "claim": {
           ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('playerId').val() === auth.uid) || (data.exists() && !newData.exists() && data.parent().child('hostId').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('playerId').val() === auth.uid))",
           ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round']) && newData.child('playerId').val() === auth.uid)"

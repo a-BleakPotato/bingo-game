@@ -26,11 +26,78 @@ const LETTER_WORDS = Object.freeze({
 
 const TEMPLATE = (letter, number) => `${letter}, ${number}`;
 
+const ANNOUNCER_LOG = Boolean(globalThis?.__BINGO_DEV__ ?? (typeof import.meta !== 'undefined' && import.meta?.env?.DEV));
+
+export function logAnnouncerDecision(decision, detail = {}) {
+  if (!ANNOUNCER_LOG) return;
+  try {
+    console.info('[announcer]', decision, detail);
+  } catch {
+    // Logging must never affect gameplay.
+  }
+}
+
+export function sanitizeSpeechName(name, maxLength = 18) {
+  const cleaned = String(name ?? '')
+    .replace(/[^\p{L}\p{N}\s'?.\-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'Player';
+  return cleaned.slice(0, maxLength).trim() || 'Player';
+}
+
 /** Build the spoken text for a call. Keep the template in this one place. */
 export function announcementText(letter, number) {
   const upper = String(letter ?? '').toUpperCase();
   const spokenLetter = LETTER_WORDS[upper] ?? upper;
   return TEMPLATE(spokenLetter, number);
+}
+
+export function winAnnouncementText(name) {
+  return `Bingo! ${sanitizeSpeechName(name)}`;
+}
+
+export function makeWinKey(gameNumber, round) {
+  return `${Number(gameNumber ?? 1)}:${Number(round ?? 0)}`;
+}
+
+/**
+ * Pure-ish tracker: decides which round-winner entries are new speakable wins.
+ * Prime with the current room snapshot to avoid replaying historical wins.
+ */
+export function collectNewWinAnnouncements(room, tracker) {
+  const t = tracker && typeof tracker === 'object' ? tracker : { primed: false, seen: new Set() };
+  if (!(t.seen instanceof Set)) t.seen = new Set(Array.isArray(t.seen) ? t.seen : []);
+  const winners = room?.roundWinners && typeof room.roundWinners === 'object' ? room.roundWinners : {};
+  const rounds = Object.keys(winners)
+    .map((k) => Number(k))
+    .filter((n) => Number.isFinite(n))
+    .sort((a, b) => a - b);
+  const gameNumber = Number(room?.gameNumber ?? 1);
+  const out = [];
+  if (!t.primed) {
+    for (const round of rounds) {
+      t.seen.add(makeWinKey(gameNumber, round));
+      out.push({ gameNumber, round, name: winners[round]?.name ?? '', announce: false, reason: 'initial-snapshot' });
+    }
+    t.primed = true;
+    return out;
+  }
+  for (const round of rounds) {
+    const key = makeWinKey(gameNumber, round);
+    if (t.seen.has(key)) continue;
+    t.seen.add(key);
+    const name = winners[round]?.name ?? '';
+    out.push({
+      gameNumber,
+      round,
+      name,
+      key,
+      announce: Boolean(name),
+      reason: name ? 'win' : 'missing-name',
+    });
+  }
+  return out;
 }
 
 export function isSpeechSupported(scope = globalThis) {
@@ -129,6 +196,7 @@ export function createAnnouncer(options = {}) {
   let unlocked = false;
   let speaking = false;
   let currentUtterance = null;
+  let currentPriority = 0; // 0 none, 1 ball, 2 win
   const listeners = new Set();
 
   function snapshot() {
@@ -221,12 +289,20 @@ export function createAnnouncer(options = {}) {
     }
   }
 
-  function speak(text, { force = false } = {}) {
-    if (!supported) return false;
-    if (!settings.enabled && !force) return false;
+  function speak(text, { force = false, priority = 1, kind = 'ball', meta = {} } = {}) {
+    if (!supported) {
+      logAnnouncerDecision('skipped', { kind, reason: 'unsupported', ...meta });
+      return false;
+    }
+    if (!settings.enabled && !force) {
+      logAnnouncerDecision('skipped', { kind, reason: 'disabled', ...meta });
+      return false;
+    }
+    if (currentPriority > priority && speaking) {
+      logAnnouncerDecision('skipped', { kind, reason: 'lower-priority-than-active', activePriority: currentPriority, ...meta });
+      return false;
+    }
 
-    // Cancel first so fast manual draws replace the previous call instead of
-    // queuing up a backlog.
     try {
       synth.cancel?.();
     } catch {
@@ -236,6 +312,7 @@ export function createAnnouncer(options = {}) {
     let utterance;
     try {
       utterance = new Utterance(text);
+      refreshVoices();
       const voice =
         voices.find((candidate) => candidate.voiceURI === settings.voiceURI) ??
         pickDefaultVoice(voices);
@@ -247,31 +324,42 @@ export function createAnnouncer(options = {}) {
       }
       utterance.rate = settings.rate;
     } catch {
+      logAnnouncerDecision('skipped', { kind, reason: 'utterance-create-failed', ...meta });
       return false;
     }
 
     currentUtterance = utterance;
+    currentPriority = priority;
 
     utterance.onstart = () => {
       if (currentUtterance !== utterance) return;
       speaking = true;
+      logAnnouncerDecision('spoken', { kind, priority, text, ...meta });
       emit();
     };
 
-    const finish = () => {
+    const finish = (reason) => {
       if (currentUtterance !== utterance) return;
       currentUtterance = null;
+      currentPriority = 0;
       speaking = false;
+      if (reason && reason !== 'ended') {
+        logAnnouncerDecision('ended', { kind, reason, ...meta });
+      }
       emit();
     };
-    utterance.onend = finish;
-    utterance.onerror = finish;
+    utterance.onend = () => finish('ended');
+    utterance.onerror = (event) => finish(event?.error || 'error');
 
     try {
       synth.speak(utterance);
     } catch {
-      if (currentUtterance === utterance) currentUtterance = null;
+      if (currentUtterance === utterance) {
+        currentUtterance = null;
+        currentPriority = 0;
+      }
       speaking = false;
+      logAnnouncerDecision('skipped', { kind, reason: 'speak-threw', ...meta });
       return false;
     }
     return true;
@@ -279,11 +367,15 @@ export function createAnnouncer(options = {}) {
 
   function announceBall(letter, number) {
     if (!Number.isInteger(Number(number))) return false;
-    return speak(announcementText(letter, number));
+    return speak(announcementText(letter, number), { kind: 'ball', priority: 1, meta: { letter, number } });
+  }
+
+  function announceWin(name, meta = {}) {
+    return speak(winAnnouncementText(name), { kind: 'win', priority: 2, meta });
   }
 
   function testVoice() {
-    return speak(announcementText(SAMPLE_BALL.letter, SAMPLE_BALL.number), { force: true });
+    return speak(announcementText(SAMPLE_BALL.letter, SAMPLE_BALL.number), { force: true, kind: 'test', priority: 1 });
   }
 
   function setEnabled(enabled) {
@@ -338,6 +430,7 @@ export function createAnnouncer(options = {}) {
   return {
     supported,
     announceBall,
+    announceWin,
     testVoice,
     unlock,
     refreshVoices,

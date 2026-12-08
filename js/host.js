@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { createAnnouncer } from './announcer.js';
+import { createAnnouncer, collectNewWinAnnouncements, logAnnouncerDecision } from './announcer.js';
 import { getBackend } from './backend/index.js';
 import { getClaimKey } from './backend/claim-key.js';
 import { getElapsedMs, formatElapsed } from './elapsed.js';
@@ -168,6 +168,8 @@ const state = {
   lastBallNumber: null,
   gameNumber: null,
   playerRenderKey: '',
+  announcedWinKeys: new Set(),
+  winAnnouncementPrimed: false,
   historyRenderKey: '',
   kickingPlayerId: null,
   boardCells: new Map(),
@@ -454,6 +456,12 @@ function setupAnnouncer() {
   };
 
   announcer.onChange(render);
+
+  // Browsers may block speech until a user gesture; unlock opportunistically.
+  const unlockAnnouncer = () => announcer.unlock();
+  document.addEventListener('pointerdown', unlockAnnouncer, { passive: true });
+  document.addEventListener('keydown', unlockAnnouncer);
+
   render(announcer.getState());
 
   dom.announcerToggle.addEventListener('click', () => {
@@ -468,6 +476,7 @@ function setupAnnouncer() {
 
   dom.announcerVoice.addEventListener('change', () => {
     announcer.setVoiceURI(dom.announcerVoice.value);
+    void syncRoomAnnouncerSettings();
   });
 
   dom.announcerRate.addEventListener('input', () => {
@@ -701,8 +710,12 @@ function handleRoomSnapshot(room) {
     state.patternDraft = normalizePattern(room.pattern);
   }
 
+  if (!state.winAnnouncementPrimed) {
+    maybeAnnounceWin(room, { prime: true });
+  }
   render();
   scheduleAutoDraw();
+  maybeAnnounceWin(room);
   void maybeHandleClaim(room);
 
   if (Date.now() - state.clockSyncedAt > 15_000) {
@@ -1392,6 +1405,64 @@ function holdDrawLock() {
   }, DRAW_LOCK_MS);
 }
 
+
+function ensureWinTracker() {
+  if (!state.winTracker || typeof state.winTracker !== 'object') {
+    state.winTracker = { primed: false, seen: new Set() };
+  }
+  return state.winTracker;
+}
+
+function maybeAnnounceWin(room, { prime = false } = {}) {
+  const announcer = state.announcer;
+  if (!room) return;
+  const tracker = ensureWinTracker();
+  if (prime) {
+    // Prime from the current snapshot without speaking.
+    const before = tracker.primed;
+    tracker.primed = false;
+    tracker.seen = new Set();
+    const decisions = collectNewWinAnnouncements(room, tracker);
+    for (const d of decisions) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: 'initial-snapshot', gameNumber: d.gameNumber, round: d.round, name: d.name || '' });
+    }
+    if (!before) { /* now primed */ }
+    return;
+  }
+  if (!tracker.primed) {
+    maybeAnnounceWin(room, { prime: true });
+    return;
+  }
+  const decisions = collectNewWinAnnouncements(room, tracker);
+  for (const d of decisions) {
+    if (!d.announce) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: d.reason || 'missing-name', gameNumber: d.gameNumber, round: d.round, name: d.name || '' });
+      continue;
+    }
+    if (!announcer?.supported) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: 'unsupported', gameNumber: d.gameNumber, round: d.round, name: d.name });
+      continue;
+    }
+    announcer.announceWin(d.name, { gameNumber: d.gameNumber, round: d.round });
+  }
+}
+
+async function syncRoomAnnouncerSettings() {
+  if (!state.roomCode || !backend?.setRoomAnnouncer || !state.announcer) return;
+  try {
+    const settings = state.announcer.getSettings();
+    const stateNow = state.announcer.getState();
+    const selected = (stateNow.voices || []).find((v) => v.voiceURI === settings.voiceURI);
+    await backend.setRoomAnnouncer(state.roomCode, {
+      voiceURI: settings.voiceURI || '',
+      voiceName: selected?.name || '',
+      lang: selected?.lang || '',
+      rate: settings.rate,
+    });
+  } catch {
+    // Announcer sync is best-effort.
+  }
+}
 function announceDrawnBall(number) {
   const announcer = state.announcer;
   if (!announcer?.supported) return;
@@ -1760,6 +1831,12 @@ async function resolveClaim(key) {
 
   if (!result.ok) {
     showToast('The claim changed before it could be finalised.', 'info');
+  } else {
+    const latest = await backend.get(`rooms/${state.roomCode}`);
+    if (latest) {
+      state.room = latest;
+      maybeAnnounceWin(latest);
+    }
   }
 }
 

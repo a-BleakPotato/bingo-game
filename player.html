@@ -35,12 +35,17 @@
                         aria-hidden="true"
                     ></span>
                     <button
-                        class="player-leave-btn"
-                        id="leaveRoomBtn"
+                        class="player-settings-btn"
+                        id="playerSettingsBtn"
                         type="button"
+                        aria-label="Settings"
+                        aria-haspopup="dialog"
+                        aria-expanded="false"
                         hidden
                     >
-                        Leave room
+                        <svg class="player-settings-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path d="M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.28 7.28 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.12.54-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0-.05.94 7.43 7.43 0 0 0 .05.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.4 1.05.72 1.63.94l.36 2.54a.5.5 0 0 0 .49.42h3.8a.5.5 0 0 0 .49-.42l.36-2.54c.58-.22 1.13-.54 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5Z" fill="currentColor"/>
+                        </svg>
                     </button>
                 </div>
                 <section class="player-screen code-screen" id="codeScreen">
@@ -411,6 +416,72 @@
             aria-live="polite"
         ></div>
         <div class="sr-live" id="playerLive" aria-live="polite"></div>
+
+        <div class="board-sheet" id="playerSettingsSheet" hidden>
+            <div class="board-sheet-backdrop" data-settings-dismiss></div>
+            <section
+                class="board-sheet-panel settings-sheet-panel"
+                id="playerSettingsPanel"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="playerSettingsTitle"
+                tabindex="-1"
+            >
+                <div class="board-sheet-handle" aria-hidden="true">
+                    <span></span>
+                </div>
+                <header class="board-sheet-head">
+                    <div>
+                        <span class="board-sheet-kicker">Player</span>
+                        <h2 id="playerSettingsTitle">Settings</h2>
+                    </div>
+                    <button class="board-sheet-close" id="playerSettingsCloseBtn" type="button" aria-label="Close settings">
+                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                        </svg>
+                    </button>
+                </header>
+
+                <div class="settings-sheet-body">
+                    <label class="settings-toggle-row" for="muteSoundsToggle">
+                        <span class="settings-toggle-copy">
+                            <span class="settings-toggle-label">Mute sounds</span>
+                            <span class="settings-toggle-note">Ball calls and win announcements</span>
+                        </span>
+                        <input id="muteSoundsToggle" class="settings-toggle-input" type="checkbox" />
+                    </label>
+
+                    <label class="settings-toggle-row" for="muteMusicToggle">
+                        <span class="settings-toggle-copy">
+                            <span class="settings-toggle-label">Mute music</span>
+                            <span class="settings-toggle-note">Saved for when music is added</span>
+                        </span>
+                        <input id="muteMusicToggle" class="settings-toggle-input" type="checkbox" />
+                    </label>
+
+                    <div class="settings-sheet-actions">
+                        <button class="btn btn-danger settings-leave-btn" id="settingsLeaveBtn" type="button">Leave room</button>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <div class="sound-hint" id="soundHint" hidden>
+            <button class="sound-hint-btn" id="soundHintBtn" type="button">Tap to enable sound</button>
+            <button class="sound-hint-dismiss" id="soundHintDismissBtn" type="button" aria-label="Dismiss sound hint">?</button>
+        </div>
+
+        <div class="inactivity-overlay" id="inactivityOverlay" hidden>
+            <section class="inactivity-card" role="alertdialog" aria-modal="true" aria-labelledby="inactivityTitle" aria-describedby="inactivityMessage">
+                <span class="confirm-eyebrow">Still playing?</span>
+                <h2 class="confirm-title" id="inactivityTitle">Are you still there?</h2>
+                <p class="confirm-message" id="inactivityMessage">You?ll be removed from the room if you don?t respond.</p>
+                <p class="inactivity-countdown" id="inactivityCountdown">60s</p>
+                <div class="confirm-actions">
+                    <button class="btn btn-primary" id="inactivityStayBtn" type="button">Yes, I'm still here</button>
+                </div>
+            </section>
+        </div>
 
         <script type="module" src="/js/player.js"></script>
     </body>
