@@ -352,6 +352,25 @@ export async function createFirebaseBackend() {
     return result;
   }
 
+
+  async function setRoomAnnouncer(roomCode, announcer) {
+    const roomCodeNorm = normalizeRoomCode(roomCode);
+    if (!roomCodeNorm) return { ok: false, error: 'missing-room' };
+    const safe = announcer && typeof announcer === 'object' ? announcer : {};
+    await updateAt(ref(db, `rooms/${roomCodeNorm}`), {
+      announcer: {
+        voiceURI: typeof safe.voiceURI === 'string' ? safe.voiceURI : '',
+        voiceName: typeof safe.voiceName === 'string' ? safe.voiceName : '',
+        lang: typeof safe.lang === 'string' ? safe.lang : '',
+        rate: Math.min(1.4, Math.max(0.6, Number(safe.rate) || 0.9)),
+      },
+    });
+    return { ok: true };
+  }
+
+  async function notePlayerActivity(roomCode, playerId, at = Date.now()) {
+    return touchPlayerActivity(roomCode, playerId, at);
+  }
   async function claimRound(roomCode, playerId, round) {
     // Players cannot write room status/timer under the rules. They only post a
     // claim; the host validates it and owns the status transition. Full
@@ -1222,6 +1241,8 @@ export async function createFirebaseBackend() {
     joinWaitlist,
     leaveWaitlist,
     removePlayer,
+    setRoomAnnouncer,
+    notePlayerActivity,
     rerollPlayerCard,
     claimRound,
     drawBall,

@@ -5,6 +5,7 @@ import { createAudioManager } from './audio.js';
 import { createConfirmModal } from './modal.js';
 import { announcementText, collectNewWinAnnouncements, logAnnouncerDecision, sanitizeSpeechName, winAnnouncementText } from './announcer.js';
 import { INACTIVITY_PROMPT_MS, INACTIVITY_REMOVE_MS, PRESENCE_HEARTBEAT_MS } from './limits.js';
+import { findGhostPlayers } from './presence.js';
 import {
   COLUMNS,
   FREE_INDEX,
@@ -155,6 +156,8 @@ const state = {
   settingsSheetPreviousFocus: null,
   soundHintDismissed: false,
   speechUnlocked: false,
+  speechActive: false,
+  speechActivePriority: 0,
   speechPrimedForRestore: false,
   lastSpokenDrawKey: '',
   winSpeechTracker: { primed: false, seen: new Set() },
@@ -170,6 +173,11 @@ const state = {
   // presence
   presenceHeartbeatTimer: null,
   lastPresenceActivityWriteAt: 0,
+  inactivityLastActiveAt: Date.now(),
+  inactivityModalOpen: false,
+  inactivityRemoveTimer: null,
+  inactivityTick: null,
+  presenceUnsub: null,
   restoredSession: false,
 };
 
@@ -338,6 +346,8 @@ function showCodeScreen({ message = '', preserveCode = true } = {}) {
 }
 
 function showNameScreen() {
+  startInactivityWatch();
+  void startPresence();
   hideFreeze();
   hideAllScreens();
   state.screen = 'name';
@@ -396,9 +406,9 @@ function setupBoardSheet() {
     dom.boardSheetGrid.append(columnEl);
   });
 
-  dom.boardSheetOpenBtn.addEventListener('click', openBoardSheet);
-  dom.boardSheetCloseBtn.addEventListener('click', () => closeBoardSheet());
-  dom.boardSheetHandle.addEventListener('click', () => closeBoardSheet());
+  dom.boardSheetOpenBtn.addEventListener('click', () => { recordInteraction('board-open'); openBoardSheet(); });
+  dom.boardSheetCloseBtn.addEventListener('click', () => { recordInteraction('board-close'); closeBoardSheet(); });
+  dom.boardSheetHandle.addEventListener('click', () => { recordInteraction('board-handle'); closeBoardSheet(); });
   dom.boardSheet.addEventListener('click', (event) => {
     if (event.target.hasAttribute('data-sheet-dismiss')) closeBoardSheet();
   });
@@ -485,6 +495,8 @@ function renderBoardSheet(room) {
 }
 
 function showGameScreen() {
+  startInactivityWatch();
+  void startPresence();
   hideFreeze();
   hideAllScreens();
   state.screen = 'game';
@@ -1315,7 +1327,11 @@ function speakText(text, { kind = 'ball', priority = 1, meta = {} } = {}) {
   try {
     const synth = window.speechSynthesis;
     const Ctor = window.SpeechSynthesisUtterance;
-    // Win has priority: cancel in-flight ball.
+    // Win has priority: cancel in-flight ball. A ball must never cut off a win.
+    if (state.speechActivePriority > priority && state.speechActive) {
+      logAnnouncerDecision('skipped', { kind, reason: 'lower-priority-than-active', activePriority: state.speechActivePriority, ...meta });
+      return false;
+    }
     try { synth.cancel(); } catch {}
     const utter = new Ctor(text);
     const config = state.announcerRoomConfig || {};
@@ -1327,15 +1343,18 @@ function speakText(text, { kind = 'ball', priority = 1, meta = {} } = {}) {
       utter.lang = config.lang || 'en-US';
     }
     utter.rate = Math.min(1.4, Math.max(0.6, Number(config.rate) || 0.9));
+    state.speechActive = true;
+    state.speechActivePriority = priority;
     let started = false;
+    const clearActive = () => { state.speechActive = false; state.speechActivePriority = 0; };
     utter.onstart = () => { started = true; hideSoundHint(); logAnnouncerDecision('spoken', { kind, priority, text, ...meta }); };
-    utter.onerror = (e) => { logAnnouncerDecision('skipped', { kind, reason: e?.error || 'error', ...meta }); if (!started) showSoundHint(); };
-    // Some browsers need a small delay after cancel() to speak reliably.
-    window.setTimeout(() => {
-      try { synth.speak(utter); } catch (err) { logAnnouncerDecision('skipped', { kind, reason: 'speak-threw', ...meta }); }
-    }, 60);
+    utter.onend = clearActive;
+    utter.onerror = (e) => { clearActive(); logAnnouncerDecision('skipped', { kind, reason: e?.error || 'error', ...meta }); if (!started) showSoundHint(); };
+    try { synth.speak(utter); } catch (err) { clearActive(); logAnnouncerDecision('skipped', { kind, reason: 'speak-threw', ...meta }); return false; }
     return true;
   } catch {
+    state.speechActive = false;
+    state.speechActivePriority = 0;
     logAnnouncerDecision('skipped', { kind, reason: 'exception', ...meta });
     return false;
   }
@@ -1695,12 +1714,234 @@ function handleChangeRoom() {
   window.setTimeout(() => dom.joinCodeInput.focus({ preventScroll: true }), 80);
 }
 
+
+function isClaimHolder(room = state.room) {
+  return Boolean(room?.claim?.playerId && state.playerId && room.claim.playerId === state.playerId);
+}
+
+function openSettingsSheet() {
+  if (!dom.playerSettingsSheet) return;
+  if (dom.playerSettingsSheet.hidden === false) return;
+  state.settingsPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  dom.playerSettingsSheet.hidden = false;
+  if (dom.muteSoundsToggle) dom.muteSoundsToggle.checked = Boolean(state.audio?.isSoundsMuted?.());
+  if (dom.muteMusicToggle) dom.muteMusicToggle.checked = Boolean(state.audio?.isMusicMuted?.());
+  window.setTimeout(() => dom.playerSettingsCloseBtn?.focus?.({ preventScroll: true }), 30);
+}
+function closeSettingsSheet({ restoreFocus = true } = {}) {
+  if (!dom.playerSettingsSheet || dom.playerSettingsSheet.hidden) return;
+  dom.playerSettingsSheet.hidden = true;
+  if (restoreFocus && state.settingsPreviousFocus?.isConnected) {
+    state.settingsPreviousFocus.focus({ preventScroll: true });
+  }
+  state.settingsPreviousFocus = null;
+}
+function setupSettingsSheet() {
+  dom.playerSettingsBtn?.addEventListener('click', () => { recordInteraction('settings-open'); openSettingsSheet(); });
+  dom.playerSettingsCloseBtn?.addEventListener('click', () => { recordInteraction('settings-close'); closeSettingsSheet(); });
+  dom.playerSettingsSheet?.addEventListener('click', (event) => {
+    if (event.target === dom.playerSettingsSheet) { recordInteraction('settings-backdrop'); closeSettingsSheet(); }
+  });
+  dom.playerSettingsPanel?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); closeSettingsSheet(); return; }
+    if (event.key !== 'Tab') return;
+    const items = [...dom.playerSettingsPanel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0]; const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+  dom.muteSoundsToggle?.addEventListener('change', () => {
+    recordInteraction('mute-sounds');
+    const muted = Boolean(dom.muteSoundsToggle.checked);
+    state.audio?.setSoundsMuted?.(muted);
+    if (muted) { try { window.speechSynthesis?.cancel?.(); } catch {} hideSoundHint(); }
+  });
+  dom.muteMusicToggle?.addEventListener('change', () => {
+    recordInteraction('mute-music');
+    state.audio?.setMusicMuted?.(Boolean(dom.muteMusicToggle.checked));
+  });
+  dom.settingsLeaveBtn?.addEventListener('click', () => { recordInteraction('leave-click'); void leaveRoom(); });
+  dom.soundHintBtn?.addEventListener('click', () => { recordInteraction('sound-hint'); unlockSpeech({ fromGesture: true }); });
+  dom.soundHintDismissBtn?.addEventListener('click', () => { state.soundHintDismissed = true; hideSoundHint(); });
+}
+
+function showRemovedScreen(reason = 'left') {
+  stopInactivityWatch();
+  stopPresence();
+  closeSettingsSheet({ restoreFocus: false });
+  hideInactivityPrompt(true);
+  try { window.speechSynthesis?.cancel?.(); } catch {}
+  detachRoomListeners();
+  clearLocalRoomState(state.roomCode);
+  state.joined = false; state.waitlisted = false;
+  showCodeScreen({ message: removalMessage(reason) });
+  // Full-screen style message on the code card.
+  if (dom.codeCard) {
+    dom.codeCard.hidden = false;
+    const title = dom.codeCard.querySelector('.card-title');
+    const subtitle = dom.codeCard.querySelector('.card-subtitle');
+    if (title) title.textContent = 'Removed from room';
+    if (subtitle) subtitle.textContent = removalMessage(reason);
+  }
+  if (dom.codeError) { dom.codeError.textContent = ''; dom.codeError.hidden = true; }
+  if (dom.joinCodeBtn) dom.joinCodeBtn.textContent = 'Back to home';
+  dom.joinCodeBtn?.addEventListener('click', () => { window.location.href = './'; }, { once: true });
+}
+
+function canRunInactivity(room = state.room) {
+  if (!room) return false;
+  if (room.status === 'finished') return false;
+  if (room.status === 'closed') return false;
+  if (isClaimHolder(room)) return false;
+  if (state.freezeMode === 'finished' || state.freezeMode === 'roundOver') return false;
+  if (state.screen === 'code') return false;
+  if (state.removedHandled) return false;
+  if (dom.freezeOverlay && dom.freezeOverlay.hidden === false && room.status === 'finished') return false;
+  if (dom.inactivityOverlay && dom.inactivityOverlay.hidden === false) return true; // already showing
+  return Boolean(state.roomCode && state.playerId && (state.joined || state.waitlisted || state.screen === 'name' || state.screen === 'waitlist' || state.screen === 'game'));
+}
+
+function recordInteraction(source = 'user') {
+  const nowMs = Date.now();
+  state.inactivityLastActiveAt = nowMs;
+  if (state.inactivityModalOpen) return;
+  // Throttled presence activity write.
+  if (backend?.notePlayerActivity && state.roomCode && state.playerId) {
+    if (nowMs - (state.lastPresenceActivityWriteAt || 0) > 30_000) {
+      state.lastPresenceActivityWriteAt = nowMs;
+      void backend.notePlayerActivity(state.roomCode, state.playerId, nowMs).catch(() => {});
+    }
+  }
+}
+
+function hideInactivityPrompt(reset = false) {
+  if (dom.inactivityOverlay) dom.inactivityOverlay.hidden = true;
+  state.inactivityModalOpen = false;
+  if (state.inactivityRemoveTimer) { clearTimeout(state.inactivityRemoveTimer); state.inactivityRemoveTimer = null; }
+  if (state.inactivityCountdownTimer) { clearInterval(state.inactivityCountdownTimer); state.inactivityCountdownTimer = null; }
+  if (reset) state.inactivityPromptShownAt = 0;
+  if (reset) state.inactivityLastActiveAt = Date.now();
+}
+
+function showInactivityPrompt() {
+  if (state.inactivityModalOpen || !canRunInactivity()) return;
+  // Never prompt while claim is pending for this player or winner/closed overlay showing.
+  if (isClaimHolder(state.room)) return;
+  if (state.room?.status === 'finished') return;
+  // Close any open sheets.
+  closeBoardSheet({ restoreFocus: false });
+  closeSettingsSheet({ restoreFocus: false });
+  state.inactivityPromptShownAt = Date.now();
+  state.inactivityModalOpen = true;
+  if (dom.inactivityOverlay) dom.inactivityOverlay.hidden = false;
+  const updateCountdown = () => {
+    const remaining = Math.max(0, INACTIVITY_REMOVE_MS - (Date.now() - state.inactivityPromptShownAt));
+    if (dom.inactivityCountdown) dom.inactivityCountdown.textContent = String(Math.ceil(remaining / 1000)) + 's';
+  };
+  updateCountdown();
+  state.inactivityCountdownTimer = setInterval(updateCountdown, 250);
+  state.inactivityRemoveTimer = setTimeout(() => { void handleInactivityTimeout(); }, INACTIVITY_REMOVE_MS);
+  window.setTimeout(() => dom.inactivityStayBtn?.focus?.({ preventScroll: true }), 30);
+}
+
+async function handleInactivityTimeout() {
+  if (!state.inactivityModalOpen) return;
+  if (!canRunInactivity()) { hideInactivityPrompt(true); return; }
+  state.inactivityRemoving = true;
+  hideInactivityPrompt(true);
+  try {
+    if (backend && state.roomCode && state.playerId) {
+      await backend.removePlayer(state.roomCode, state.playerId, 'inactive');
+    }
+  } catch {}
+  state.removedHandled = true;
+  showRemovedScreen('inactive');
+  state.inactivityRemoving = false;
+}
+
+function evaluateInactivity() {
+  if (!canRunInactivity()) { if (state.inactivityModalOpen) hideInactivityPrompt(true); return; }
+  if (state.inactivityModalOpen) return;
+  const idleMs = Date.now() - (state.inactivityLastActiveAt || Date.now());
+  if (idleMs >= INACTIVITY_PROMPT_MS + INACTIVITY_REMOVE_MS) {
+    // Woke up after long sleep/background: remove immediately.
+    void handleInactivityTimeout();
+    return;
+  }
+  if (idleMs >= INACTIVITY_PROMPT_MS) {
+    showInactivityPrompt();
+  }
+}
+
+function startInactivityWatch() {
+  stopInactivityWatch();
+  state.inactivityLastActiveAt = Date.now();
+  const onActivity = (evt) => {
+    if (state.inactivityModalOpen) return; // only the button resolves it
+    recordInteraction(evt?.type || 'activity');
+  };
+  state._inactivityActivityHandler = onActivity;
+  ['pointerdown','touchstart','keydown','click','scroll'].forEach((name) => document.addEventListener(name, onActivity, { passive: true, capture: true }));
+  state.inactivityTick = setInterval(evaluateInactivity, 1000);
+  document.addEventListener('visibilitychange', state._visibilityHandler = () => evaluateInactivity());
+  window.addEventListener('focus', state._focusHandler = () => evaluateInactivity());
+}
+
+function stopInactivityWatch() {
+  if (state.inactivityTick) { clearInterval(state.inactivityTick); state.inactivityTick = null; }
+  if (state._inactivityActivityHandler) {
+    ['pointerdown','touchstart','keydown','click','scroll'].forEach((name) => document.removeEventListener(name, state._inactivityActivityHandler, { capture: true }));
+    state._inactivityActivityHandler = null;
+  }
+  if (state._visibilityHandler) { document.removeEventListener('visibilitychange', state._visibilityHandler); state._visibilityHandler = null; }
+  if (state._focusHandler) { window.removeEventListener('focus', state._focusHandler); state._focusHandler = null; }
+  hideInactivityPrompt(true);
+}
+
+async function startPresence() {
+  stopPresence();
+  if (!backend || !state.roomCode || !state.playerId) return;
+  try {
+    state.presenceUnsub = await backend.registerPlayerPresence?.(state.roomCode, state.playerId);
+  } catch {}
+  const beat = async () => {
+    try { await backend.heartbeatPlayerPresence?.(state.roomCode, state.playerId); } catch {}
+  };
+  void beat();
+  state.presenceHeartbeatTimer = setInterval(() => { void beat(); }, PRESENCE_HEARTBEAT_MS);
+}
+
+function stopPresence() {
+  if (state.presenceHeartbeatTimer) { clearInterval(state.presenceHeartbeatTimer); state.presenceHeartbeatTimer = null; }
+  if (typeof state.presenceUnsub === 'function') { try { state.presenceUnsub(); } catch {} }
+  state.presenceUnsub = null;
+}
+
+function setupInactivityModal() {
+  dom.inactivityStayBtn?.addEventListener('click', () => {
+    // Only allowed dismissal.
+    state.inactivityLastActiveAt = Date.now();
+    hideInactivityPrompt(true);
+    recordInteraction('still-here');
+  });
+  // Block Escape/backdrop etc. Modal has no close controls.
+  dom.inactivityOverlay?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+    if (event.key === 'Tab') {
+      // trap
+      event.preventDefault();
+      dom.inactivityStayBtn?.focus?.();
+    }
+  });
+}
 function bindEvents() {
   document.addEventListener('pointerdown', unlockSpeech, { passive: true });
   document.addEventListener('keydown', unlockSpeech);
 
   dom.joinCodeInput.addEventListener('input', sanitizeCodeInput);
-  dom.codeForm.addEventListener('submit', handleCodeSubmit);
+  dom.codeForm.addEventListener('submit', (event) => { unlockSpeech({ fromGesture: true }); recordInteraction('code-submit'); handleCodeSubmit(event); });
   dom.playerNameInput.addEventListener('input', handleNameInput);
   dom.nameForm.addEventListener('submit', (event) => {
     void requestFullscreenSafe();

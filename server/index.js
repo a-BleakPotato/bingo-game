@@ -1,6 +1,9 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
+function normalizeRoomCodeLike(code) {
+  return typeof code === 'string' ? code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) : '';
+}
 import { createStore } from './store.js';
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -365,6 +368,12 @@ const isMain =
 
 if (isMain) {
   const server = createGameServer();
+  const sweepTimer = setInterval(() => {
+    try { server.store.sweepStaleRooms?.(); } catch {}
+    try { server.store.sweepGhostPlayers?.(); } catch {}
+  }, 15000);
+  sweepTimer.unref?.();
+  server.httpServer.on('close', () => clearInterval(sweepTimer));
   server.httpServer.on('listening', () => {
     console.log(`Bingo local server listening on ws://${HOST}:${PORT}`);
   });

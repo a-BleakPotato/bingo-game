@@ -195,7 +195,7 @@ The timer starts with the first round, freezes while paused, continues across Cl
 
 ### Player controls
 
-- **Leave room** is a small top-right button on the player screen (name, waitlist, and game states). Leaving removes the player or waitlist entry from the room and returns to the landing page.
+- **Leave room** is inside the player **Settings** sheet (gear). Leaving asks for confirmation, removes the player/waitlist entry via `removePlayer(..., "left")`, clears local room data, and returns to the landing page.
 - **Randomize** appears below the card (right-aligned) during the lobby. It generates a fresh card (and resets marks) and is disabled once the game starts. A top-of-screen popup confirms the new card.
 - When the host pauses the game, players see a small paused indicator below their card but can still view their card.
 

@@ -837,6 +837,50 @@ export function createStore({
   }
 
 
+
+  function sweepGhostPlayers() {
+    const rooms = readRaw('rooms') ?? {};
+    for (const [code, room] of Object.entries(rooms)) {
+      if (!room || typeof room !== 'object') continue;
+      if (room.status === 'finished') continue;
+      // if no host is connected, pause sweep
+      const hostConnected = Object.keys(hostSockets.get(code) ?? {}).length > 0 || room.hostDisconnectedAt == null;
+      // But hostSockets tracks ws; easier: if hostDisconnectedAt is set, pause.
+      if (room.hostDisconnectedAt != null) continue;
+      const ghosts = findGhostPlayers(room.players ?? {}, room.waitlist ?? {}, {
+        now: now(),
+        hostResumedAt,
+        claimHolderId: room.claim?.playerId ?? null,
+      });
+      for (const g of ghosts) {
+        removeGhostIfStillGhost(code, g.playerId, g.source, g);
+      }
+    }
+  }
+
+  function removeGhostIfStillGhost(roomCode, playerId, source, observed) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: true, removed: false, reason: 'missing-room' };
+    if (room.status === 'finished') return { ok: false, error: 'finished' };
+    if (room.hostDisconnectedAt != null) return { ok: false, error: 'host-disconnected' };
+    if (room.claim?.playerId === playerId) return { ok: false, error: 'pending-claim' };
+    const entry = source === 'waitlist' ? room.waitlist?.[playerId] : room.players?.[playerId];
+    if (!isPlainObject(entry)) return { ok: true, removed: false };
+    // race guard: only remove if the observed ghost condition still holds
+    const still = findGhostPlayers(source === 'players' ? { [playerId]: entry } : {}, source === 'waitlist' ? { [playerId]: entry } : {}, {
+      now: now(), hostResumedAt, claimHolderId: room.claim?.playerId ?? null,
+    });
+    const match = still.find((g) => g.playerId === playerId);
+    if (!match) return { ok: false, error: 'no-longer-ghost' };
+    // also compare observed timestamps where relevant
+    if (observed?.disconnectedAt != null && entry.disconnectedAt != null && Number(observed.disconnectedAt) !== Number(entry.disconnectedAt)) {
+      return { ok: false, error: 'changed' };
+    }
+    if (observed?.lastSeenAt != null && entry.lastSeenAt != null && Number(observed.lastSeenAt) !== Number(entry.lastSeenAt) && match.rule === 'stale-heartbeat') {
+      return { ok: false, error: 'changed' };
+    }
+    return removePlayer(roomCode, playerId, 'ghost');
+  }
   function setRoomAnnouncer(roomCode, announcer) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };

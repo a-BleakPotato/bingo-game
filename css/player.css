@@ -1395,3 +1395,22 @@ body.player-page::before {
     transform: translateY(0);
   }
 }
+
+
+/* Sound hint */
+.sound-hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: #111827; color: #fff; padding: 10px 14px; border-radius: 999px; box-shadow: 0 8px 24px rgba(0,0,0,.25); z-index: 1200; }
+.sound-hint[hidden] { display: none !important; }
+.sound-hint-btn { background: transparent; color: inherit; border: 0; font: inherit; cursor: pointer; text-decoration: underline; }
+.sound-hint-dismiss { background: transparent; color: #d1d5db; border: 0; font: inherit; cursor: pointer; padding: 0 4px; }
+
+/* Inactivity modal */
+.inactivity-overlay { position: fixed; inset: 0; background: rgba(17,24,39,.58); display: grid; place-items: center; padding: 20px; z-index: 2000; }
+.inactivity-overlay[hidden] { display: none !important; }
+.inactivity-card { width: min(92vw, 420px); background: #fff; border-radius: 20px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.28); text-align: center; }
+.inactivity-countdown { font-size: 28px; font-weight: 800; margin: 10px 0 16px; color: #b45309; }
+
+/* Settings sheet controls */
+.settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(0,0,0,.08); }
+.settings-toggle-label { font-weight: 600; }
+.settings-toggle-input { width: 22px; height: 22px; }
+.settings-leave-btn { margin-top: 18px; width: 100%; }

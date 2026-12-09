@@ -83,18 +83,25 @@ export function collectNewWinAnnouncements(room, tracker) {
     t.primed = true;
     return out;
   }
+  const newRounds = [];
   for (const round of rounds) {
     const key = makeWinKey(gameNumber, round);
     if (t.seen.has(key)) continue;
     t.seen.add(key);
-    const name = winners[round]?.name ?? '';
+    newRounds.push({ round, key, name: winners[round]?.name ?? '' });
+  }
+  // Announce only the latest newly-seen winner. Earlier unseen rounds are marked
+  // seen but not spoken (prevents replay storms after missed snapshots/reconnects).
+  const latest = newRounds.length ? newRounds[newRounds.length - 1] : null;
+  for (const item of newRounds) {
+    const isLatest = latest && item.round === latest.round;
     out.push({
       gameNumber,
-      round,
-      name,
-      key,
-      announce: Boolean(name),
-      reason: name ? 'win' : 'missing-name',
+      round: item.round,
+      name: item.name,
+      key: item.key,
+      announce: Boolean(item.name) && isLatest,
+      reason: item.name ? (isLatest ? 'win' : 'stale-round') : 'missing-name',
     });
   }
   return out;
