@@ -43,18 +43,6 @@
               ".write": "auth != null && $playerId === auth.uid",
               ".validate": "newData.isBoolean()"
             },
-            "disconnectedAt": {
-              ".write": "auth != null && $playerId === auth.uid",
-              ".validate": "newData.isNumber() || newData.val() == null"
-            },
-            "lastSeenAt": {
-              ".write": "auth != null && $playerId === auth.uid",
-              ".validate": "newData.isNumber() || newData.val() == null"
-            },
-            "lastActiveAt": {
-              ".write": "auth != null && $playerId === auth.uid",
-              ".validate": "newData.isNumber() || newData.val() == null"
-            },
             "$other": {
               ".validate": false
             }
@@ -68,18 +56,6 @@
               ".write": "auth != null && $playerId === auth.uid",
               ".validate": "newData.isBoolean()"
             },
-            "disconnectedAt": {
-              ".write": "auth != null && $playerId === auth.uid",
-              ".validate": "newData.isNumber() || newData.val() == null"
-            },
-            "lastSeenAt": {
-              ".write": "auth != null && $playerId === auth.uid",
-              ".validate": "newData.isNumber() || newData.val() == null"
-            },
-            "lastActiveAt": {
-              ".write": "auth != null && $playerId === auth.uid",
-              ".validate": "newData.isNumber() || newData.val() == null"
-            },
             ".validate": "!newData.exists() || (newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12 && newData.child('joinedAt').isNumber())",
             ".write": "auth != null && (($playerId === auth.uid) || (data.exists() && !newData.exists() && root.child('rooms/' + $roomCode + '/hostId').val() === auth.uid) || (!data.exists() && $playerId === auth.uid))"
           }
@@ -89,7 +65,7 @@
           ".write": "auth != null",
           "$playerId": {
             ".write": "auth != null && (auth.uid === data.parent().parent().child('hostId').val() || auth.uid === $playerId)",
-            ".validate": "newData.val() == null || (newData.hasChildren(['reason','at']) && newData.child('reason').isString() && newData.child('at').isNumber() && (newData.child('reason').val() == 'left' || newData.child('reason').val() == 'inactive' || newData.child('reason').val() == 'ghost' || newData.child('reason').val() == 'host'))",
+            ".validate": "newData.val() == null || (newData.hasChildren(['reason','at']) && newData.child('reason').isString() && newData.child('at').isNumber() && (newData.child('reason').val() == 'left' || newData.child('reason').val() == 'inactive' || newData.child('reason').val() == 'host'))",
             "$other": {
               ".validate": false
             }

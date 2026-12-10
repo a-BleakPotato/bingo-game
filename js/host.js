@@ -5,8 +5,6 @@ import { getClaimKey } from './backend/claim-key.js';
 import { getElapsedMs, formatElapsed } from './elapsed.js';
 import { requestFullscreenSafe, setupFullscreenToggle } from './fullscreen.js';
 import { createConfirmModal } from './modal.js';
-import { getPresenceStatus, findGhostPlayers, formatCountdownMs } from './presence.js';
-import { SWEEP_INTERVAL_MS } from './limits.js';
 import { isEditableTarget, shouldHandleShortcut } from './shortcuts.js';
 import {
   DEFAULT_INTERVAL_SEC,
@@ -192,9 +190,6 @@ const state = {
   confirmModal: null,
   fullscreenButton: null,
   waitlistRenderKey: '',
-  sweepTimer: null,
-  hostResumedAt: Date.now(),
-  presenceRenderTick: null,
 };
 
 function makeId() {
@@ -651,7 +646,6 @@ function subscribeToConnection() {
           showFatal('This browser is not the host for that room anymore.');
           return;
         }
-        backend.registerHostPresence(state.roomCode);
         startHostHeartbeat();
       } catch {
         // The status listener will fire again after a reconnect.
@@ -699,35 +693,6 @@ function attachRoom(code) {
 }
 
 
-function startGhostSweep() {
-  stopGhostSweep();
-  state.hostResumedAt = Date.now();
-  const run = async () => {
-    const room = state.room;
-    if (!room || !state.roomCode) return;
-    if (state.fatal || state.closing) return;
-    // Pause while winner overlay is up in a finished game, or host disconnected.
-    if (room.status === 'finished') return;
-    const ghosts = findGhostPlayers(room.players ?? {}, room.waitlist ?? {}, {
-      now: serverNow(),
-      hostResumedAt: state.hostResumedAt,
-      claimHolderId: room.claim?.playerId ?? null,
-    });
-    for (const g of ghosts) {
-      try {
-        await backend.removePlayer(state.roomCode, g.playerId, 'ghost');
-      } catch {}
-    }
-  };
-  void run();
-  state.sweepTimer = setInterval(() => { void run(); }, SWEEP_INTERVAL_MS);
-  // re-render countdown labels
-  state.presenceRenderTick = setInterval(() => { if (state.room) renderPlayers(state.room); }, 1000);
-}
-function stopGhostSweep() {
-  if (state.sweepTimer) { clearInterval(state.sweepTimer); state.sweepTimer = null; }
-  if (state.presenceRenderTick) { clearInterval(state.presenceRenderTick); state.presenceRenderTick = null; }
-}
 function handleRoomSnapshot(room) {
   state.room = room;
   state.lastRoom = room;
@@ -958,53 +923,22 @@ function renderPlayers(room) {
     );
   const count = Number(room.playerCount ?? players.length ?? 0);
   const seatsOpen = Math.max(0, MAX_PLAYERS - count);
-  const nowMs = serverNow();
-  const presenceSummary = { active: 0, idle: 0, offline: 0 };
-  for (const [, p] of players) {
-    const st = getPresenceStatus(p, { now: nowMs, hostResumedAt: state.hostResumedAt || 0 }).state;
-    presenceSummary[st] = (presenceSummary[st] || 0) + 1;
-  }
+
   dom.playerCountDisplay.textContent = String(count);
   if (dom.playerChipLabel) {
     dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ''}`;
   }
-  const summaryText = `Players ${count}/${MAX_PLAYERS} · ${presenceSummary.idle} idle · ${presenceSummary.offline} offline${waitlist.length ? ` · Waitlist ${waitlist.length}` : ''}`;
+  const summaryText = `Players ${count}/${MAX_PLAYERS}${waitlist.length ? ` · Waitlist ${waitlist.length}` : ''}`;
   dom.playerTotal.textContent = summaryText;
   if (dom.waitlistCount) dom.waitlistCount.textContent = String(waitlist.length);
   if (dom.lobbyPlayerCount) dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
-  if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open · ${presenceSummary.idle} idle · ${presenceSummary.offline} offline`;
+  if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
 
-  const statusKey = (entry) => {
-    const st = getPresenceStatus(entry, { now: nowMs, hostResumedAt: state.hostResumedAt || 0 });
-    return `${st.state}:${st.deadline ?? ''}`;
-  };
-  const renderKey = `${state.room?.status ?? ''}|${state.kickingPlayerId ?? ''}|${count}|${players.map(([id, player]) => `${id}:${player.name}:${statusKey(player)}`).join('|')}|${waitlist
-    .map(([id, entry]) => `${id}:${entry.name}:${statusKey(entry)}`)
+  const renderKey = `${state.room?.status ?? ''}|${state.kickingPlayerId ?? ''}|${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}|${waitlist
+    .map(([id, entry]) => `${id}:${entry.name}`)
     .join('|')}`;
   if (renderKey === state.playerRenderKey) return;
   state.playerRenderKey = renderKey;
-
-  function buildPresenceMeta(entry) {
-    const st = getPresenceStatus(entry, { now: nowMs, hostResumedAt: state.hostResumedAt || 0 });
-    const wrap = document.createElement('span');
-    wrap.className = `presence-meta is-${st.state}`;
-    const dot = document.createElement('span');
-    dot.className = 'presence-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    const text = document.createElement('span');
-    text.className = 'presence-text';
-    if (st.state === 'offline') {
-      text.textContent = st.removingInMs != null ? `Offline · removing in ${formatCountdownMs(st.removingInMs)}` : 'Offline';
-    } else if (st.state === 'idle') {
-      const idleMs = Math.max(0, nowMs - (Number(entry?.lastActiveAt || entry?.lastSeenAt || nowMs)));
-      const mins = Math.floor(idleMs / 60000);
-      text.textContent = `Idle ${mins}m`;
-    } else {
-      text.textContent = 'Active';
-    }
-    wrap.append(dot, text);
-    return { wrap, label: text.textContent, state: st.state };
-  }
 
   function buildPlayerRows(target, emptyText) {
     target.replaceChildren();
@@ -1018,9 +952,6 @@ function renderPlayers(room) {
     players.forEach(([id, player], index) => {
       const row = document.createElement('div');
       row.className = 'player-row';
-      const { wrap: presence, label: presenceLabel, state: pState } = buildPresenceMeta(player);
-      row.classList.toggle('is-idle', pState === 'idle');
-      row.classList.toggle('is-offline', pState === 'offline');
       const avatar = document.createElement('span');
       avatar.className = 'player-avatar';
       avatar.style.setProperty('--avatar-color', AVATAR_COLORS[index % AVATAR_COLORS.length]);
@@ -1034,14 +965,11 @@ function renderPlayers(room) {
       kick.dataset.kickPlayer = id;
       kick.dataset.kickName = normalizeName(player.name) || 'Player';
       const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
-      kick.textContent = state.kickingPlayerId === id ? 'Kicking…' : 'Kick';
+      kick.textContent = state.kickingPlayerId === id ? 'Kicking...' : 'Kick';
       kick.disabled = state.kickingPlayerId === id || !canKick;
       kick.title = canKick ? '' : 'Pause the game to kick players';
-      const aria = `${normalizeName(player.name) || 'Player'}, ${presenceLabel.toLowerCase()}`;
-      row.setAttribute('aria-label', aria);
-      row.title = aria;
       kick.setAttribute('aria-label', `Kick ${normalizeName(player.name) || 'player'}`);
-      row.append(avatar, name, presence, kick);
+      row.append(avatar, name, kick);
       target.append(row);
     });
   }
@@ -1056,9 +984,6 @@ function renderPlayers(room) {
     waitlist.forEach(([id, entry]) => {
       const row = document.createElement('div');
       row.className = 'waitlist-row';
-      const { wrap: presence, label: presenceLabel, state: pState } = buildPresenceMeta(entry);
-      row.classList.toggle('is-idle', pState === 'idle');
-      row.classList.toggle('is-offline', pState === 'offline');
       const avatar = document.createElement('span');
       avatar.className = 'player-avatar';
       avatar.textContent = getPlayerInitial(entry.name);
@@ -1074,13 +999,11 @@ function renderPlayers(room) {
       kick.dataset.kickPlayer = id;
       kick.dataset.kickName = normalizeName(entry.name) || 'Player';
       const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
-      kick.textContent = state.kickingPlayerId === id ? 'Kicking…' : 'Kick';
+      kick.textContent = state.kickingPlayerId === id ? 'Kicking...' : 'Kick';
       kick.disabled = state.kickingPlayerId === id || !canKick;
       kick.title = canKick ? '' : 'Pause the game to kick players';
-      const aria = `${normalizeName(entry.name) || 'Player'}, waiting, ${presenceLabel.toLowerCase()}`;
-      row.setAttribute('aria-label', aria);
-      row.title = aria;
-      row.append(avatar, name, presence, badge, kick);
+      row.setAttribute('aria-label', `${normalizeName(entry.name) || 'Player'}, waiting`);
+      row.append(avatar, name, badge, kick);
       target.append(row);
     });
   }
@@ -1972,7 +1895,6 @@ async function handleKickPlayer(playerId, name) {
 }
 
 async function closeRoom() {
-  stopGhostSweep();
   if (state.closing) return;
   state.closing = true;
   state.skipUnloadGuard = true;

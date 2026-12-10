@@ -278,23 +278,6 @@ export function createGameServer({
             break;
           }
 
-          case 'registerPlayerPresence': {
-            const roomCode = normalizeRoomCode(message.roomCode);
-            const playerId = typeof message.playerId === 'string' ? message.playerId.trim() : '';
-            if (roomCode && playerId) ws.playerPresence = { roomCode, playerId };
-            sendResult(ws, id, store.registerPlayerPresence(roomCode, playerId));
-            break;
-          }
-
-          case 'heartbeatPlayerPresence': {
-            sendResult(ws, id, store.heartbeatPlayer(message.roomCode, message.playerId));
-            break;
-          }
-
-          case 'touchPlayerActivity': {
-            sendResult(ws, id, store.touchPlayerActivity(message.roomCode, message.playerId, Number(message.at) || Date.now()));
-            break;
-          }
           case 'finalizeClaim': {
             sendResult(ws, id, store.finalizeClaim(message.roomCode, message.claimKey));
             break;
@@ -338,26 +321,25 @@ export function createGameServer({
         ws.hostRoom = null;
       }
     });
-
-    ws.on('error', () => {
-      // The close handler performs the cleanup.
-    });
   });
 
   return {
-    wss,
-    httpServer,
     store,
-    close() {
-      return new Promise((resolve) => {
-        for (const client of wss.clients) client.terminate();
-        wss.close(() => {
-          if (!httpServer.listening) {
-            resolve();
-            return;
-          }
-          httpServer.close(() => resolve());
-        });
+    httpServer,
+    wss,
+    port() {
+      const address = httpServer.address();
+      return typeof address === 'object' && address ? address.port : PORT;
+    },
+    async close() {
+      for (const socket of wss.clients) {
+        try {
+          socket.close();
+        } catch {}
+      }
+      await new Promise((resolve) => wss.close(() => resolve()));
+      await new Promise((resolve, reject) => {
+        httpServer.close((error) => (error ? reject(error) : resolve()));
       });
     },
   };
@@ -370,7 +352,6 @@ if (isMain) {
   const server = createGameServer();
   const sweepTimer = setInterval(() => {
     try { server.store.sweepStaleRooms?.(); } catch {}
-    try { server.store.sweepGhostPlayers?.(); } catch {}
   }, 15000);
   sweepTimer.unref?.();
   server.httpServer.on('close', () => clearInterval(sweepTimer));

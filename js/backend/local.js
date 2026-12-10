@@ -27,8 +27,8 @@ export function createLocalBackend() {
   const subscriptions = new Map();
   const statusListeners = new Set();
   let subscriptionCounter = 0;
-  let presenceRoom = null;
-  let clockOffset = 0;
+    let clockOffset = 0;
+  let hostPresenceRoom = null;
 
   function emitStatus() {
     for (const listener of statusListeners) {
@@ -123,12 +123,12 @@ export function createLocalBackend() {
       emitStatus();
       settleOpenWaiters();
 
-      // Re-subscribe every active path and restore host presence after a drop.
+      // Re-subscribe every active path after a drop.
       for (const [subId, subscription] of subscriptions) {
         sendNow({ type: 'subscribe', subId, path: subscription.path });
       }
-      if (presenceRoom) {
-        sendNow({ type: 'registerHostPresence', roomCode: presenceRoom });
+      if (hostPresenceRoom) {
+        sendNow({ type: 'registerHostPresence', roomCode: hostPresenceRoom });
       }
       void syncClock();
     });
@@ -247,7 +247,6 @@ export function createLocalBackend() {
   }
 
   function registerHostPresence(roomCode) {
-    presenceRoom = roomCode;
     if (connected) sendNow({ type: 'registerHostPresence', roomCode });
     else connect();
   }
@@ -275,22 +274,7 @@ export function createLocalBackend() {
     onStatus,
     registerHostPresence,
     heartbeatHost,
-    registerPlayerPresence(roomCode, playerId) {
-      let active = true;
-      const send = () => request('registerPlayerPresence', { roomCode, playerId });
-      void send().catch(() => {});
-      // Best-effort: on pagehide mark disconnected (do NOT remove). Reconnect re-registers.
-      const onHide = () => { if (active) { try { sendNow({ type: 'playerPresenceDisconnect', roomCode, playerId }); } catch {} } };
-      window.addEventListener('pagehide', onHide);
-      return () => { active = false; window.removeEventListener('pagehide', onHide); };
-    },
-    heartbeatPlayerPresence(roomCode, playerId) {
-      return request('heartbeatPlayerPresence', { roomCode, playerId }).catch(() => ({ ok: false }));
-    },
-    touchPlayerActivity(roomCode, playerId, at = Date.now()) {
-      return request('touchPlayerActivity', { roomCode, playerId, at }).catch(() => ({ ok: false }));
-    },
-    createRoom: (roomCode, hostId, room) =>
+      createRoom: (roomCode, hostId, room) =>
       request('createRoom', { roomCode, hostId, room }),
     joinRoom: (roomCode, playerId, name, card) =>
       request('joinRoom', { roomCode, playerId, name, card }),
@@ -347,7 +331,7 @@ export function createLocalBackend() {
       try {
         return await request('closeRoom', { roomCode, hostId });
       } finally {
-        presenceRoom = null;
+      
       }
     },
     cleanupAbandonedRoom: (roomCode) => request('cleanupAbandonedRoom', { roomCode }),

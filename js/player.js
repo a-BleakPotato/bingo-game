@@ -4,8 +4,7 @@ import { requestFullscreenSafe, setupFullscreenToggle } from './fullscreen.js';
 import { createAudioManager } from './audio.js';
 import { createConfirmModal } from './modal.js';
 import { announcementText, collectNewWinAnnouncements, logAnnouncerDecision, sanitizeSpeechName, winAnnouncementText } from './announcer.js';
-import { INACTIVITY_PROMPT_MS, INACTIVITY_REMOVE_MS, PRESENCE_HEARTBEAT_MS } from './limits.js';
-import { findGhostPlayers } from './presence.js';
+import { INACTIVITY_PROMPT_MS, INACTIVITY_REMOVE_MS } from './limits.js';
 import {
   COLUMNS,
   FREE_INDEX,
@@ -115,7 +114,6 @@ const state = {
   lastRoom: null,
   roomUnsub: null,
   connectionUnsub: null,
-  presenceUnsub: null,
   everConnected: false,
   wasDisconnected: false,
   joined: false,
@@ -164,20 +162,15 @@ const state = {
   announcerRoomConfig: null,
 
   // inactivity
-  lastActiveAt: Date.now(),
   inactivityPromptShownAt: 0,
   inactivityTickTimer: null,
   inactivityCountdownTimer: null,
   inactivityRemoving: false,
 
-  // presence
-  presenceHeartbeatTimer: null,
-  lastPresenceActivityWriteAt: 0,
-  inactivityLastActiveAt: Date.now(),
   inactivityModalOpen: false,
   inactivityRemoveTimer: null,
+  inactivityListenersBound: false,
   inactivityTick: null,
-  presenceUnsub: null,
   restoredSession: false,
 };
 
@@ -225,7 +218,6 @@ function clearRemovalMarker() {
 function removalMessage(reason) {
   switch (reason) {
     case 'inactive': return 'You were removed from the room due to inactivity.';
-    case 'ghost': return 'You were disconnected for too long.';
     case 'left': return 'You left the room.';
     case 'host': return 'The host removed you from the room.';
     default: return 'You were removed from this room.';
@@ -285,10 +277,17 @@ function setInlineError(element, message) {
 }
 
 function updateLeaveButton() {
-  if (!dom.leaveRoomBtn) return;
-  const show = state.screen === 'name' || state.screen === 'waitlist' || state.screen === 'game';
-  dom.leaveRoomBtn.hidden = !show;
-  dom.leaveRoomBtn.textContent = state.screen === 'game' ? 'Leave room' : 'Leave';
+  if (!dom.playerSettingsBtn) return;
+  // Show settings whenever the player is in/joining a room (leave must always be available).
+  const show =
+    state.screen === 'name' ||
+    state.screen === 'waitlist' ||
+    state.screen === 'game' ||
+    state.joined ||
+    state.waitlisted;
+  dom.playerSettingsBtn.hidden = !show;
+  dom.playerSettingsBtn.style.display = show ? 'inline-grid' : 'none';
+  dom.playerSettingsBtn.setAttribute('aria-expanded', String(dom.playerSettingsSheet?.hidden === false));
 }
 
 function hideAllScreens() {
@@ -345,14 +344,32 @@ function showCodeScreen({ message = '', preserveCode = true } = {}) {
   updateLeaveButton();
 }
 
-function showNameScreen() {
-  startInactivityWatch();
-  void startPresence();
+function showJoinScreen({ title = 'Join the room', message = '', roomCode = state.roomCode ?? '-----', keepInput = false } = {}) {
   hideFreeze();
   hideAllScreens();
   state.screen = 'name';
   dom.nameScreen.hidden = false;
-  dom.joinedRoomLabel.textContent = state.roomCode ?? '·····';
+  dom.joinedRoomLabel.textContent = roomCode;
+  const titleEl = dom.nameScreen.querySelector('.card-title');
+  const subtitleEl = dom.nameScreen.querySelector('.card-subtitle');
+  if (titleEl) titleEl.textContent = title;
+  if (subtitleEl) subtitleEl.textContent = message || 'Pick a name your friends will recognise.';
+  setInlineError(dom.nameError, '');
+  if (!keepInput) dom.playerNameInput.value = '';
+  dom.playerNameInput.disabled = false;
+  dom.joinRoomBtn.disabled = false;
+  dom.joinRoomBtn.textContent = 'Join waitlist';
+  dom.nameCounter.textContent = String(normalizeName(dom.playerNameInput.value).length);
+  window.setTimeout(() => dom.playerNameInput.focus({ preventScroll: true }), 80);
+  updateLeaveButton();
+}
+
+function showNameScreen() {
+  hideFreeze();
+  hideAllScreens();
+  state.screen = 'name';
+  dom.nameScreen.hidden = false;
+  dom.joinedRoomLabel.textContent = state.roomCode ?? '-----';
   setInlineError(dom.nameError, '');
   dom.playerNameInput.disabled = false;
   dom.joinRoomBtn.disabled = false;
@@ -496,7 +513,6 @@ function renderBoardSheet(room) {
 
 function showGameScreen() {
   startInactivityWatch();
-  void startPresence();
   hideFreeze();
   hideAllScreens();
   state.screen = 'game';
@@ -783,6 +799,7 @@ function handleRoomSnapshot(room) {
     const enteringGame = !state.joined || state.screen !== 'game';
     state.joined = true;
     state.waitlisted = false;
+    if (!state.inactivityTick) startInactivityWatch();
     if (enteringGame) showGameScreen();
     renderGame(room, me);
   } else {
@@ -793,6 +810,9 @@ function handleRoomSnapshot(room) {
 
     const waitEntry = room.waitlist?.[state.playerId];
     if (waitEntry && typeof waitEntry === 'object') {
+      if (state.playerId) {
+        if (!state.inactivityTick) startInactivityWatch();
+      }
       const position = waitlistPositionFor(room.waitlist, state.playerId);
       if (state.screen === 'waitlist') {
         state.waitlisted = true;
@@ -965,7 +985,6 @@ function clearTransientUi() {
   hideInactivityPrompt();
   hideSoundHint();
   cancelSpeech();
-  stopPresence();
   stopInactivityWatch();
   window.clearTimeout(state.toastTimer);
   window.clearTimeout(state.newCardNoticeTimer);
@@ -1724,6 +1743,7 @@ function openSettingsSheet() {
   if (dom.playerSettingsSheet.hidden === false) return;
   state.settingsPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   dom.playerSettingsSheet.hidden = false;
+  dom.playerSettingsBtn?.setAttribute('aria-expanded', 'true');
   if (dom.muteSoundsToggle) dom.muteSoundsToggle.checked = Boolean(state.audio?.isSoundsMuted?.());
   if (dom.muteMusicToggle) dom.muteMusicToggle.checked = Boolean(state.audio?.isMusicMuted?.());
   window.setTimeout(() => dom.playerSettingsCloseBtn?.focus?.({ preventScroll: true }), 30);
@@ -1731,6 +1751,7 @@ function openSettingsSheet() {
 function closeSettingsSheet({ restoreFocus = true } = {}) {
   if (!dom.playerSettingsSheet || dom.playerSettingsSheet.hidden) return;
   dom.playerSettingsSheet.hidden = true;
+  dom.playerSettingsBtn?.setAttribute('aria-expanded', 'false');
   if (restoreFocus && state.settingsPreviousFocus?.isConnected) {
     state.settingsPreviousFocus.focus({ preventScroll: true });
   }
@@ -1769,7 +1790,6 @@ function setupSettingsSheet() {
 
 function showRemovedScreen(reason = 'left') {
   stopInactivityWatch();
-  stopPresence();
   closeSettingsSheet({ restoreFocus: false });
   hideInactivityPrompt(true);
   try { window.speechSynthesis?.cancel?.(); } catch {}
@@ -1803,17 +1823,8 @@ function canRunInactivity(room = state.room) {
   return Boolean(state.roomCode && state.playerId && (state.joined || state.waitlisted || state.screen === 'name' || state.screen === 'waitlist' || state.screen === 'game'));
 }
 
-function recordInteraction(source = 'user') {
-  const nowMs = Date.now();
-  state.inactivityLastActiveAt = nowMs;
-  if (state.inactivityModalOpen) return;
-  // Throttled presence activity write.
-  if (backend?.notePlayerActivity && state.roomCode && state.playerId) {
-    if (nowMs - (state.lastPresenceActivityWriteAt || 0) > 30_000) {
-      state.lastPresenceActivityWriteAt = nowMs;
-      void backend.notePlayerActivity(state.roomCode, state.playerId, nowMs).catch(() => {});
-    }
-  }
+function recordInteraction() {
+  state.inactivityLastActiveAt = Date.now();
 }
 
 function hideInactivityPrompt(reset = false) {
@@ -1900,75 +1911,65 @@ function stopInactivityWatch() {
   hideInactivityPrompt(true);
 }
 
-async function startPresence() {
-  stopPresence();
-  if (!backend || !state.roomCode || !state.playerId) return;
-  try {
-    state.presenceUnsub = await backend.registerPlayerPresence?.(state.roomCode, state.playerId);
-  } catch {}
-  const beat = async () => {
-    try { await backend.heartbeatPlayerPresence?.(state.roomCode, state.playerId); } catch {}
-  };
-  void beat();
-  state.presenceHeartbeatTimer = setInterval(() => { void beat(); }, PRESENCE_HEARTBEAT_MS);
-}
-
-function stopPresence() {
-  if (state.presenceHeartbeatTimer) { clearInterval(state.presenceHeartbeatTimer); state.presenceHeartbeatTimer = null; }
-  if (typeof state.presenceUnsub === 'function') { try { state.presenceUnsub(); } catch {} }
-  state.presenceUnsub = null;
-}
-
-function setupInactivityModal() {
-  dom.inactivityStayBtn?.addEventListener('click', () => {
-    // Only allowed dismissal.
-    state.inactivityLastActiveAt = Date.now();
-    hideInactivityPrompt(true);
-    recordInteraction('still-here');
-  });
-  // Block Escape/backdrop etc. Modal has no close controls.
-  dom.inactivityOverlay?.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
-    if (event.key === 'Tab') {
-      // trap
-      event.preventDefault();
-      dom.inactivityStayBtn?.focus?.();
-    }
-  });
-}
 function bindEvents() {
   document.addEventListener('pointerdown', unlockSpeech, { passive: true });
   document.addEventListener('keydown', unlockSpeech);
 
   dom.joinCodeInput.addEventListener('input', sanitizeCodeInput);
-  dom.codeForm.addEventListener('submit', (event) => { unlockSpeech({ fromGesture: true }); recordInteraction('code-submit'); handleCodeSubmit(event); });
+  dom.codeForm.addEventListener('submit', (event) => { unlockSpeech({ fromGesture: true }); recordInteraction('code-submit'); void handleCodeSubmit(event); });
   dom.playerNameInput.addEventListener('input', handleNameInput);
   dom.nameForm.addEventListener('submit', (event) => {
+    unlockSpeech({ fromGesture: true });
+    recordInteraction('name-submit');
     void requestFullscreenSafe();
     void joinRoom(event);
   });
-  dom.changeRoomBtn.addEventListener('click', handleChangeRoom);
+  dom.changeRoomBtn.addEventListener('click', (event) => { recordInteraction('change-room'); handleChangeRoom(event); });
   dom.leaveWaitlistBtn.addEventListener('click', () => {
+    recordInteraction('leave-waitlist');
     void leaveWaitlist();
   });
-  dom.leaveRoomBtn?.addEventListener('click', () => {
-    void leaveRoom();
-  });
   dom.rerollCardBtn?.addEventListener('click', () => {
+    recordInteraction('reroll');
     void rerollCard();
   });
   dom.bingoCard.addEventListener('click', (event) => {
+    recordInteraction('card-tap');
     void handleCardTap(event);
   });
   dom.bingoBtn.addEventListener('click', () => {
+    recordInteraction('bingo');
     void callBingo();
+  });
+}
+
+function setupInactivityModal() {
+  dom.inactivityStayBtn?.addEventListener('click', () => {
+    recordInteraction('still-here');
+    hideInactivityPrompt(true);
+  });
+
+  // Block Escape/backdrop dismissal; only the "still here" button should dismiss.
+  dom.inactivityOverlay?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (event.key === 'Tab') {
+      // Trap focus on the single action.
+      event.preventDefault();
+      dom.inactivityStayBtn?.focus?.({ preventScroll: true });
+    }
   });
 }
 
 async function init() {
   state.playerId = getPlayerId();
+  state.audio = createAudioManager();
   bindEvents();
   setupBoardSheet();
+  setupSettingsSheet();
+  setupInactivityModal();
   state.fullscreenButton = setupFullscreenToggle();
   window.setInterval(updatePlayerElapsed, 500);
 

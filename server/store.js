@@ -71,7 +71,7 @@ export function createStore({
   let data = {};
   const subscribers = new Set();
   const hostTokens = new Map();
-  const cleanupTimers = new Map();
+    const cleanupTimers = new Map();
 
   function readRaw(path) {
     const parts = normalizePath(path).split('/').filter(Boolean);
@@ -425,7 +425,7 @@ export function createStore({
       return { ok: false, error: 'pending-claim' };
     }
 
-    const safeReason = ['left', 'inactive', 'ghost', 'host'].includes(reason) ? reason : 'host';
+    const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
     const updates = {};
     if (wasPlayer) {
       const remaining = Object.entries(room.players ?? {}).filter(
@@ -642,60 +642,6 @@ export function createStore({
   }
 
 
-  function presencePatch({ connected = null, disconnectedAt = undefined, lastSeenAt = undefined, lastActiveAt = undefined } = {}) {
-    const patch = {};
-    if (connected !== null) patch.connected = Boolean(connected);
-    if (disconnectedAt !== undefined) patch.disconnectedAt = disconnectedAt;
-    if (lastSeenAt !== undefined) patch.lastSeenAt = lastSeenAt;
-    if (lastActiveAt !== undefined) patch.lastActiveAt = lastActiveAt;
-    return patch;
-  }
-
-  function markPlayerPresence(roomCode, playerId, patch) {
-    const room = readRaw(`rooms/${roomCode}`);
-    if (!room || !playerId) return { ok: false, error: 'missing' };
-    const inPlayers = isPlainObject(room.players?.[playerId]);
-    const inWaitlist = isPlainObject(room.waitlist?.[playerId]);
-    if (!inPlayers && !inWaitlist) return { ok: false, error: 'missing-player' };
-    const prefix = inPlayers ? `players/${playerId}` : `waitlist/${playerId}`;
-    const updates = {};
-    for (const [k, v] of Object.entries(patch)) updates[`${prefix}/${k}`] = v;
-    publish(applyMerge(`rooms/${roomCode}`, updates));
-    return { ok: true };
-  }
-
-  function registerPlayerPresence(roomCode, playerId) {
-    return markPlayerPresence(roomCode, playerId, presencePatch({
-      connected: true,
-      disconnectedAt: null,
-      lastSeenAt: now(),
-    }));
-  }
-
-  function notePlayerDisconnect(roomCode, playerId) {
-    return markPlayerPresence(roomCode, playerId, presencePatch({
-      connected: false,
-      disconnectedAt: now(),
-      lastSeenAt: now(),
-    }));
-  }
-
-  function heartbeatPlayer(roomCode, playerId) {
-    return markPlayerPresence(roomCode, playerId, presencePatch({
-      connected: true,
-      disconnectedAt: null,
-      lastSeenAt: now(),
-    }));
-  }
-
-  function touchPlayerActivity(roomCode, playerId, at = now()) {
-    return markPlayerPresence(roomCode, playerId, presencePatch({
-      lastActiveAt: at,
-      lastSeenAt: at,
-      connected: true,
-      disconnectedAt: null,
-    }));
-  }
   function restartGame(roomCode) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
@@ -838,49 +784,6 @@ export function createStore({
 
 
 
-  function sweepGhostPlayers() {
-    const rooms = readRaw('rooms') ?? {};
-    for (const [code, room] of Object.entries(rooms)) {
-      if (!room || typeof room !== 'object') continue;
-      if (room.status === 'finished') continue;
-      // if no host is connected, pause sweep
-      const hostConnected = Object.keys(hostSockets.get(code) ?? {}).length > 0 || room.hostDisconnectedAt == null;
-      // But hostSockets tracks ws; easier: if hostDisconnectedAt is set, pause.
-      if (room.hostDisconnectedAt != null) continue;
-      const ghosts = findGhostPlayers(room.players ?? {}, room.waitlist ?? {}, {
-        now: now(),
-        hostResumedAt,
-        claimHolderId: room.claim?.playerId ?? null,
-      });
-      for (const g of ghosts) {
-        removeGhostIfStillGhost(code, g.playerId, g.source, g);
-      }
-    }
-  }
-
-  function removeGhostIfStillGhost(roomCode, playerId, source, observed) {
-    const room = readRaw(`rooms/${roomCode}`);
-    if (!room) return { ok: true, removed: false, reason: 'missing-room' };
-    if (room.status === 'finished') return { ok: false, error: 'finished' };
-    if (room.hostDisconnectedAt != null) return { ok: false, error: 'host-disconnected' };
-    if (room.claim?.playerId === playerId) return { ok: false, error: 'pending-claim' };
-    const entry = source === 'waitlist' ? room.waitlist?.[playerId] : room.players?.[playerId];
-    if (!isPlainObject(entry)) return { ok: true, removed: false };
-    // race guard: only remove if the observed ghost condition still holds
-    const still = findGhostPlayers(source === 'players' ? { [playerId]: entry } : {}, source === 'waitlist' ? { [playerId]: entry } : {}, {
-      now: now(), hostResumedAt, claimHolderId: room.claim?.playerId ?? null,
-    });
-    const match = still.find((g) => g.playerId === playerId);
-    if (!match) return { ok: false, error: 'no-longer-ghost' };
-    // also compare observed timestamps where relevant
-    if (observed?.disconnectedAt != null && entry.disconnectedAt != null && Number(observed.disconnectedAt) !== Number(entry.disconnectedAt)) {
-      return { ok: false, error: 'changed' };
-    }
-    if (observed?.lastSeenAt != null && entry.lastSeenAt != null && Number(observed.lastSeenAt) !== Number(entry.lastSeenAt) && match.rule === 'stale-heartbeat') {
-      return { ok: false, error: 'changed' };
-    }
-    return removePlayer(roomCode, playerId, 'ghost');
-  }
   function setRoomAnnouncer(roomCode, announcer) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
@@ -1095,10 +998,6 @@ export function createStore({
     leaveWaitlist,
     removePlayer,
     rerollPlayerCard,
-    registerPlayerPresence,
-    notePlayerDisconnect,
-    heartbeatPlayer,
-    touchPlayerActivity,
     setRoomAnnouncer,
     claimRound,
     drawBall,

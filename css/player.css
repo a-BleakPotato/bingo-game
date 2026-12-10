@@ -1408,9 +1408,30 @@ body.player-page::before {
 .inactivity-overlay[hidden] { display: none !important; }
 .inactivity-card { width: min(92vw, 420px); background: #fff; border-radius: 20px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.28); text-align: center; }
 .inactivity-countdown { font-size: 28px; font-weight: 800; margin: 10px 0 16px; color: #b45309; }
+.inactivity-card .btn,
+#inactivityStayBtn { display: block; width: 100%; box-sizing: border-box; }
 
 /* Settings sheet controls */
 .settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(0,0,0,.08); }
 .settings-toggle-label { font-weight: 600; }
 .settings-toggle-input { width: 22px; height: 22px; }
 .settings-leave-btn { margin-top: 18px; width: 100%; }
+
+
+/* Player settings button */
+.player-settings-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid rgba(0,0,0,.12);
+  background: rgba(255,255,255,.92);
+  color: #1f2937;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0,0,0,.08);
+}
+.player-settings-btn[hidden] { display: none !important; }
+.player-settings-icon { width: 22px; height: 22px; fill: currentColor; }
+
+.player-topbar { align-items: center; justify-content: flex-end; }
