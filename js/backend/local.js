@@ -256,6 +256,31 @@ export function createLocalBackend() {
     return Promise.resolve({ ok: false, error: 'offline' });
   }
 
+  /**
+   * Ask the local server which of its addresses phones can reach. This is
+   * independent of how the host page was opened, so localhost or a VPN address
+   * in the browser never leaks into the QR code or join link.
+   */
+  async function getLanAddress() {
+    const httpUrl = `${pageProtocol}//${hostname}:${SERVER_PORT}/lan-address`;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
+    try {
+      const response = await fetch(httpUrl, controller ? { signal: controller.signal } : undefined);
+      if (!response.ok) return null;
+      const data = await response.json();
+      const address = typeof data?.address === 'string' && data.address ? data.address : null;
+      const addresses = Array.isArray(data?.addresses)
+        ? data.addresses.filter((item) => typeof item === 'string' && item)
+        : [];
+      return { address, addresses };
+    } catch {
+      return null;
+    } finally {
+      if (timer) window.clearTimeout(timer);
+    }
+  }
+
   function claimKey(claim) {
     return getClaimKey(claim);
   }
@@ -274,6 +299,7 @@ export function createLocalBackend() {
     onStatus,
     registerHostPresence,
     heartbeatHost,
+    getLanAddress,
       createRoom: (roomCode, hostId, room) =>
       request('createRoom', { roomCode, hostId, room }),
     joinRoom: (roomCode, playerId, name, card) =>

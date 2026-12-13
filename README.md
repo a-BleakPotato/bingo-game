@@ -49,9 +49,17 @@ You will see a block like:
 └──────────────────────────────────────────────────────────┘
 ```
 
-Open that **LAN URL** on the host machine — not `localhost`. The host screen shows a warning if it is opened through `localhost`, `127.0.0.1`, or `::1`, because phones cannot reach those addresses.
+Open the **LAN URL** on the host machine. The host page asks the local server for a phone-reachable address (`GET /lan-address`) and builds the QR code and join link from it, so those stay correct even if you open the host page through `localhost`. Virtual adapters (Radmin VPN, Tailscale, etc.) are skipped automatically.
 
-Phones load the page from the host's LAN address and connect back to the same hostname on port **3001**, so make sure both ports are reachable on your local network.
+Phones load the page from the host's LAN address and connect back to that same hostname on port **3001**, so both ports must be reachable on your local network.
+
+### Playing without internet
+
+The local backend never needs internet. Once `npm install` has run, `npm run dev` works with no connection. Keep the laptop and phones on the same **local** network and remove only the internet uplink (router WAN cable, or mobile data). A phone hotspot works too: local traffic stays on the hotspot and uses **no mobile data**.
+
+- Do not turn off Wi-Fi to go offline; that removes the local address and leaves only `localhost` and any VPN adapter.
+- If the terminal only prints a VPN address, the Wi-Fi adapter has no IPv4 right now. Reconnect the hotspot/router and restart `npm run dev`.
+- Android hotspots can usually run with mobile data off; if yours turns off, keep mobile data enabled or use a router with no internet cable.
 
 ### Other scripts
 
@@ -254,7 +262,8 @@ Create and Join request fullscreen directly inside the click/submit gesture (wit
 │   ├── host.js                Host layout, controls, waitlist, elapsed, restart, unload guard
 │   └── player.js              Join/waitlist flow, card, board sheet, elapsed, BINGO
 ├── server/
-│   ├── index.js               WebSocket message router + sendBeacon close endpoint
+│   ├── index.js               WebSocket router + /lan-address + heartbeat endpoints
+│   ├── lan-address.js         Picks a phone-reachable LAN IPv4 (skips VPN adapters)
 │   └── store.js               In-memory JSON tree + atomic create/join/claim/draw/waitlist
 ├── scripts/
 │   └── print-lan-url.js       Prints LAN host URL at startup
@@ -264,7 +273,8 @@ Create and Join request fullscreen directly inside the click/submit gesture (wit
 │   ├── shortcuts.test.js      Host shortcut guards and key mapping tests
 │   ├── elapsed.test.js        Elapsed clock, pause/finish behavior, formatting
 │   ├── timers-waitlist.test.js Interval clamp/pause/resume, restart, waitlist, close/grace
-│   └── local-server.test.js   Join cap, claims, draw modes, restart, host cleanup
+│   ├── local-server.test.js   Join cap, claims, draw modes, restart, host cleanup
+│   └── lan-address.test.js    LAN address filtering + /lan-address endpoint
 ├── public/
 │   └── manifest.webmanifest   Optional fullscreen web-app manifest
 ├── database.rules.json        Authenticated, host-owned Firebase rules (Firebase mode only)
@@ -286,6 +296,8 @@ subscribe(path, callback) -> unsubscribe
 serverTime()
 registerHostPresence(roomCode)
 heartbeatHost(roomCode, hostId)     // keepalive host heartbeat; never deletes
+getLanAddress() -> { address, addresses } | null
+                                     // local backend: phone-reachable IPv4
 sweepStaleRooms()                   // Firebase backend
 createRoom(roomCode, hostId, initialState)
   -> { ok } | { error: "rooms_full" | "code_taken" }
@@ -432,7 +444,11 @@ npx cross-env VITE_BACKEND=firebase npm run build
 
 ### The host screen says players can't reach this address
 
-You opened the host page through `localhost` or `127.0.0.1`. Use the LAN URL printed in the terminal, for example `http://192.168.1.42:5173`. The QR code and join link also use that LAN address.
+You opened the host page through `localhost` or `127.0.0.1`. The local server normally detects the LAN address for the QR/join link, but if it could not (for example the local server is not running), use the LAN URL printed in the terminal, for example `http://192.168.1.42:5173`.
+
+### Only `localhost` and a VPN address are printed
+
+Vite lists adapters that currently have an IPv4. If the Wi-Fi adapter is down, only loopback and the always-on VPN adapter remain (Radmin uses `26.x`). Reconnect the phone hotspot/router, confirm `ipconfig` shows an IPv4 on Wi-Fi, then restart `npm run dev`. Turning off internet should not mean turning off Wi-Fi — keep the local link and remove only the WAN/mobile-data uplink.
 
 ### A phone cannot open the LAN URL or the game stays on “Reconnecting…”
 

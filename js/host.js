@@ -187,6 +187,8 @@ const state = {
   skipUnloadGuard: false,
   historyGuardActive: false,
   hostUrl: '',
+  publicOrigin: window.location.origin,
+  lanDetected: false,
   confirmModal: null,
   fullscreenButton: null,
   waitlistRenderKey: '',
@@ -241,19 +243,35 @@ function formatRate(value) {
 }
 
 function buildJoinUrl(code) {
-  const url = new URL('/player.html', window.location.origin);
+  const url = new URL('/player.html', state.publicOrigin || window.location.origin);
   url.searchParams.set('room', code);
   return url.toString();
 }
 
-function showLanWarning() {
+function updateLanWarning() {
   const hostname = window.location.hostname.toLowerCase();
   const isLocal =
     hostname === 'localhost' ||
     hostname === '127.0.0.1' ||
     hostname === '::1' ||
     hostname === '[::1]';
-  dom.lanWarning.hidden = !isLocal;
+  // The local server supplies a phone-reachable address, so opening the host
+  // page through localhost is fine as long as the QR uses that address.
+  dom.lanWarning.hidden =
+    !isLocal || Boolean(state.publicOrigin && state.publicOrigin !== window.location.origin);
+}
+
+async function detectPublicOrigin() {
+  if (typeof backend?.getLanAddress !== 'function') return;
+  const info = await backend.getLanAddress();
+  if (!info?.address) return;
+
+  const port = window.location.port ? `:${window.location.port}` : '';
+  state.publicOrigin = `${window.location.protocol}//${info.address}${port}`;
+  state.lanDetected = true;
+  state.joinRenderedFor = null;
+  updateLanWarning();
+  if (state.roomCode) updateJoinDetails();
 }
 
 function setupBoard() {
@@ -549,6 +567,9 @@ function startHostHeartbeat() {
 
 function updateConnectionPill(connected) {
   if (connected) state.everConnected = true;
+  // The first HTTP probe can run before the local server finishes booting.
+  // Retry once the WebSocket is up so the QR/link still switches to the LAN IP.
+  if (connected && !state.lanDetected) void detectPublicOrigin();
   if (!dom.connectionPill) return;
   dom.connectionPill.hidden = connected || !state.everConnected;
 }
@@ -2156,7 +2177,7 @@ async function init() {
   setupPatternEditor();
   setupSettings();
   setupAnnouncer();
-  showLanWarning();
+  updateLanWarning();
   state.confirmModal = createConfirmModal({ id: 'host-confirm' });
   state.fullscreenButton = setupFullscreenToggle();
   setupUnloadGuard();
@@ -2164,6 +2185,7 @@ async function init() {
 
   try {
     backend = await getBackend();
+    await detectPublicOrigin();
     const requestedCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
     if (requestedCode.length === 5) {
       const status = await openExistingRoom(requestedCode);

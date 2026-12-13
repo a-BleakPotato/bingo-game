@@ -5,6 +5,7 @@ function normalizeRoomCodeLike(code) {
   return typeof code === 'string' ? code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) : '';
 }
 import { createStore } from './store.js';
+import { collectLanAddresses } from './lan-address.js';
 
 const PORT = Number(process.env.PORT) || 3001;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -60,7 +61,7 @@ function readJsonBody(request) {
  */
 function handleHttpRequest(store, request, response) {
   response.setHeader('Access-Control-Allow-Origin', '*');
-  response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (request.method === 'OPTIONS') {
@@ -70,6 +71,15 @@ function handleHttpRequest(store, request, response) {
   }
 
   const url = new URL(request.url || '/', 'http://localhost');
+
+  if (request.method === 'GET' && url.pathname === '/lan-address') {
+    const addresses = collectLanAddresses().map((entry) => entry.address);
+    response.setHeader('Content-Type', 'application/json');
+    response.writeHead(200);
+    response.end(JSON.stringify({ address: addresses[0] ?? null, addresses }));
+    return;
+  }
+
   if (request.method !== 'POST' || url.pathname !== '/heartbeat') {
     response.writeHead(404);
     response.end();
