@@ -1298,6 +1298,10 @@ body.player-page::before {
 }
 
 .board-sheet-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
   padding: 0.42rem 0.75rem;
   border: 2px solid var(--ink);
   border-radius: 999px;
@@ -1305,6 +1309,14 @@ body.player-page::before {
   color: var(--ink);
   font-size: 0.72rem;
   font-weight: 800;
+  line-height: 1;
+}
+
+.board-sheet-close svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+  flex: 0 0 auto;
 }
 
 .board-sheet-grid {

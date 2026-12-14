@@ -2084,7 +2084,9 @@ function setupSettingsSheet() {
         closeSettingsSheet();
     });
     dom.playerSettingsSheet?.addEventListener("click", (event) => {
-        if (event.target === dom.playerSettingsSheet) {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest("[data-settings-dismiss]")) {
             recordInteraction("settings-backdrop");
             closeSettingsSheet();
         }
