@@ -2,6 +2,9 @@
  * Tiny audio manager for player page.
  * - Sounds = speech announcer (handled elsewhere) mute state.
  * - Music = reserved for future; no music is played.
+ *
+ * Both default to muted because players usually sit close to the host, so the
+ * host's announcer is already audible. Players can opt in from Settings.
  */
 export const SOUNDS_MUTED_KEY = 'bingoNight.soundsMuted';
 export const MUSIC_MUTED_KEY = 'bingoNight.musicMuted';
@@ -20,8 +23,8 @@ function writeBool(key, value) {
 }
 
 export function createAudioManager() {
-  let soundsMuted = readBool(SOUNDS_MUTED_KEY, false);
-  let musicMuted = readBool(MUSIC_MUTED_KEY, false);
+  let soundsMuted = readBool(SOUNDS_MUTED_KEY, true);
+  let musicMuted = readBool(MUSIC_MUTED_KEY, true);
   const listeners = new Set();
   const emit = () => { for (const fn of listeners) { try { fn(getState()); } catch {} } };
   function getState() { return { soundsMuted, musicMuted }; }

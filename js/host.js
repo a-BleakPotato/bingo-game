@@ -503,6 +503,10 @@ function setupAnnouncer() {
     const rate = announcer.setRate(dom.announcerRate.value);
     dom.announcerRateValue.textContent = formatRate(rate);
   });
+
+  dom.announcerRate.addEventListener('change', () => {
+    void syncRoomAnnouncerSettings();
+  });
 }
 
 async function persistModeDraft() {
@@ -711,6 +715,9 @@ function attachRoom(code) {
 
   subscribeToConnection();
   updateJoinDetails();
+  // Push the host's saved announcer settings to the new/reclaimed room so
+  // players can match the voice even if the host never touches the picker.
+  void syncRoomAnnouncerSettings();
 }
 
 

@@ -156,7 +156,7 @@ Shortcuts use the same code path as the on-screen buttons, so they only fire whe
 
 ### Announcer
 
-The **Announcer** card on the host screen speaks each called ball out loud, for example **“B, 8”**, using the browser's built-in speech synthesis. It is host-only: phones never speak, and nothing is stored in the room, so reloading the host page does not replay old calls. The host can turn it on or off, choose an installed browser voice (English voices are preferred), adjust the speed, and press **Test voice**. Settings are remembered in `localStorage`. If the browser has no speech synthesis, the controls are replaced by a short “not supported” note and the game runs normally.
+The **Announcer** card on the host screen speaks each called ball out loud, for example **“B, 8”**, using the browser's built-in speech synthesis. Players can opt in from **Settings** to hear the same calls on their own phone; player sounds start muted because players usually sit near the host. The host's voice and speed are synced to the room so players use the same voice when their device has it (otherwise the closest local English voice). Nothing is replayed on reload. The host can turn it on or off, choose an installed browser voice (English voices are preferred), adjust the speed, and press **Test voice**. Settings are remembered in `localStorage`. If the browser has no speech synthesis, the controls are replaced by a short “not supported” note and the game runs normally.
 
 ### Start Another Game and Restart game
 
@@ -526,7 +526,7 @@ Only relevant for `npm run dev:firebase`:
 18. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
 19. **The network is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.
 20. **Firebase is optional.** The default local flow never loads the Firebase SDK or its config. Firebase mode requires the config file, Anonymous Auth, published rules, and the emulator or a real project.
-21. **The announcer is host-side only.** Spoken calls use the host browser's `speechSynthesis`; voice availability and pronunciation vary by browser and operating system. Announcer settings live in the host browser's `localStorage` and are not part of room state.
+21. **The announcer is host-led.** Spoken calls use the host browser's `speechSynthesis`; players can opt in to hear the same calls on their own device, muted by default. The host's voice and speed are synced to the room, but voice availability and pronunciation still vary by browser and operating system. Announcer settings live in the host browser's `localStorage`.
 22. **The waitlist caps at 50.** Names must be unique across seated players and the queue. Promotion happens only when the room returns to the lobby, in `joinedAt` order, and waitlisted players never keep a room alive.
 23. **Elapsed time is derived from authoritative room timestamps.** `startedAt`, `pausedAt`, `pausedTotalMs`, and `finishedAt` are stored on the room and read with backend `serverTime()`; the clock freezes on pause and finish, continues across Classic rounds, and resets on restart.
 24. **Fullscreen is best-effort.** Browsers grant it only during a user gesture, iOS Safari has platform limits, and `Esc` exits fullscreen. Unsupported browsers keep normal chrome, and the optional manifest only affects installed/standalone launches.
