@@ -1178,7 +1178,8 @@ function renderControls(room) {
     dom.startAutoBtn.classList.remove('is-running');
   }
 
-  dom.controlsCard?.classList.toggle('is-sticky', status !== 'lobby');
+  // Controls live in the left game panel (in-flow) after the layout swap.
+  dom.controlsCard?.classList.remove('is-sticky');
   if (dom.restartGameBtn) {
     dom.restartGameBtn.hidden = status === 'lobby';
     dom.restartGameBtn.disabled = status === 'lobby' || state.fatal;
