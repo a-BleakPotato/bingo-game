@@ -71,7 +71,7 @@ export function createStore({
   let data = {};
   const subscribers = new Set();
   const hostTokens = new Map();
-  const cleanupTimers = new Map();
+    const cleanupTimers = new Map();
 
   function readRaw(path) {
     const parts = normalizePath(path).split('/').filter(Boolean);
@@ -413,13 +413,19 @@ export function createStore({
     }));
     return { ok: true };
   }
-  function removePlayer(roomCode, playerId) {
+  function removePlayer(roomCode, playerId, reason = 'host') {
     const room = readRaw(`rooms/${roomCode}`);
-    if (!room) return { ok: false, error: 'missing' };
+    if (!room) return { ok: true, removed: false, reason: 'missing-room' };
     const wasPlayer = isPlainObject(room.players?.[playerId]);
     const wasWaitlisted = isPlainObject(room.waitlist?.[playerId]);
-    if (!wasPlayer && !wasWaitlisted) return { ok: true };
+    if (!wasPlayer && !wasWaitlisted) return { ok: true, removed: false };
 
+    // Refuse to remove the player who holds the pending BINGO claim.
+    if (wasPlayer && room.claim?.playerId === playerId) {
+      return { ok: false, error: 'pending-claim' };
+    }
+
+    const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
     const updates = {};
     if (wasPlayer) {
       const remaining = Object.entries(room.players ?? {}).filter(
@@ -427,15 +433,14 @@ export function createStore({
       ).length;
       updates.playerCount = remaining;
       updates[`players/${playerId}`] = null;
-      // Clear an active claim from the removed player so the game doesn't get stuck.
-      if (room.claim?.playerId === playerId) updates.claim = null;
     }
     if (wasWaitlisted) {
       updates[`waitlist/${playerId}`] = null;
     }
+    updates[`removedPlayers/${playerId}`] = { reason: safeReason, at: now() };
 
     publish(applyMerge(`rooms/${roomCode}`, updates));
-    return { ok: true };
+    return { ok: true, removed: true };
   }
 
   /**
@@ -636,6 +641,7 @@ export function createStore({
     return { ok: true };
   }
 
+
   function restartGame(roomCode) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
@@ -649,6 +655,7 @@ export function createStore({
       current: null,
       claim: null,
       roundWinners: null,
+      removedPlayers: null,
       autoRunning: false,
       startedAt: null,
       pausedAt: null,
@@ -775,6 +782,22 @@ export function createStore({
     return { ok: true, status: 'playing' };
   }
 
+
+
+  function setRoomAnnouncer(roomCode, announcer) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    const safe = announcer && typeof announcer === 'object' ? announcer : {};
+    publish(applyMerge(`rooms/${roomCode}`, {
+      announcer: {
+        voiceURI: typeof safe.voiceURI === 'string' ? safe.voiceURI : '',
+        voiceName: typeof safe.voiceName === 'string' ? safe.voiceName : '',
+        lang: typeof safe.lang === 'string' ? safe.lang : '',
+        rate: Math.min(1.4, Math.max(0.6, Number(safe.rate) || 0.9)),
+      },
+    }));
+    return { ok: true };
+  }
   function setIntervalSetting(roomCode, intervalSec) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
@@ -975,6 +998,7 @@ export function createStore({
     leaveWaitlist,
     removePlayer,
     rerollPlayerCard,
+    setRoomAnnouncer,
     claimRound,
     drawBall,
     startAutoDraw,

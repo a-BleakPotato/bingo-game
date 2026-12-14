@@ -34,6 +34,19 @@ export function clampIntervalSec(value) {
  */
 export const HOST_GRACE_MS = 45_000;
 
+function readEnvMs(name, fallback, min = 0) {
+  const raw = typeof import.meta !== 'undefined' ? import.meta.env?.[name] : undefined;
+  if (raw == null || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.round(value));
+}
+
+/** Inactivity prompt/remove (player page only). */
+export const INACTIVITY_PROMPT_MS = readEnvMs('VITE_INACTIVITY_PROMPT_MS', 60_000, 1_000);
+export const INACTIVITY_REMOVE_MS = readEnvMs('VITE_INACTIVITY_REMOVE_MS', 60_000, 1_000);
+
+
 /** Exact message shown when every room slot is taken. */
 export const ROOMS_FULL_MESSAGE = `All ${MAX_ROOMS} rooms are in use. Try again when a host closes their room.`;
 

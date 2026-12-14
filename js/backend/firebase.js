@@ -308,31 +308,65 @@ export async function createFirebaseBackend() {
     }
   }
 
-  async function removePlayer(roomCode, playerId) {
-    const roomSnap = await get(ref(db, `rooms/${roomCode}`));
-    if (!roomSnap.exists()) return { ok: false, error: 'missing' };
-    const room = roomSnap.val() ?? {};
-    const wasPlayer = Boolean(room.players?.[playerId]);
-    const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
-    if (!wasPlayer && !wasWaitlisted) return { ok: true };
-
-    const updates = {};
-    if (wasPlayer) {
-      updates[`rooms/${roomCode}/players/${playerId}`] = null;
-      const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
-      updates[`rooms/${roomCode}/playerCount`] = remaining;
-      if (room.claim?.playerId === playerId) {
-        updates[`rooms/${roomCode}/claim`] = null;
+  async function removePlayer(roomCode, playerId, reason = 'host') {
+    const result = { ok: true, removed: false };
+    await runTransaction(roomRef(roomCode), (current) => {
+      if (!current) {
+        result.reason = 'missing-room';
+        return current;
       }
-    }
-    if (wasWaitlisted) {
-      updates[`rooms/${roomCode}/waitlist/${playerId}`] = null;
-    }
+      const wasPlayer = Boolean(current.players?.[playerId]);
+      const wasWaitlisted = Boolean(current.waitlist?.[playerId]);
+      if (!wasPlayer && !wasWaitlisted) {
+        result.removed = false;
+        return current;
+      }
+      // Refuse to remove the player who holds the pending BINGO claim.
+      if (wasPlayer && current.claim?.playerId === playerId) {
+        result.ok = false;
+        result.error = 'pending-claim';
+        result.removed = false;
+        return; // abort
+      }
 
-    await updateAt(ref(db), updates);
-    return { ok: true };
+      const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
+      const room = { ...current };
+      if (wasPlayer) {
+        const players = { ...(current.players ?? {}) };
+        delete players[playerId];
+        room.players = players;
+        room.playerCount = Object.keys(players).length;
+      }
+      if (wasWaitlisted) {
+        const waitlist = { ...(current.waitlist ?? {}) };
+        delete waitlist[playerId];
+        room.waitlist = waitlist;
+      }
+      room.removedPlayers = {
+        ...(current.removedPlayers ?? {}),
+        [playerId]: { reason: safeReason, at: serverNow() },
+      };
+      result.removed = true;
+      return room;
+    });
+    return result;
   }
 
+
+  async function setRoomAnnouncer(roomCode, announcer) {
+    const roomCodeNorm = normalizeRoomCode(roomCode);
+    if (!roomCodeNorm) return { ok: false, error: 'missing-room' };
+    const safe = announcer && typeof announcer === 'object' ? announcer : {};
+    await updateAt(ref(db, `rooms/${roomCodeNorm}`), {
+      announcer: {
+        voiceURI: typeof safe.voiceURI === 'string' ? safe.voiceURI : '',
+        voiceName: typeof safe.voiceName === 'string' ? safe.voiceName : '',
+        lang: typeof safe.lang === 'string' ? safe.lang : '',
+        rate: Math.min(1.4, Math.max(0.6, Number(safe.rate) || 0.9)),
+      },
+    });
+    return { ok: true };
+  }
   async function claimRound(roomCode, playerId, round) {
     // Players cannot write room status/timer under the rules. They only post a
     // claim; the host validates it and owns the status transition. Full
@@ -1113,6 +1147,7 @@ export async function createFirebaseBackend() {
     );
   }
 
+
   return {
     name: 'firebase',
     userId,
@@ -1137,6 +1172,7 @@ export async function createFirebaseBackend() {
     joinWaitlist,
     leaveWaitlist,
     removePlayer,
+    setRoomAnnouncer,
     rerollPlayerCard,
     claimRound,
     drawBall,

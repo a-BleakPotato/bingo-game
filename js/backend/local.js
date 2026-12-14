@@ -27,8 +27,8 @@ export function createLocalBackend() {
   const subscriptions = new Map();
   const statusListeners = new Set();
   let subscriptionCounter = 0;
-  let presenceRoom = null;
-  let clockOffset = 0;
+    let clockOffset = 0;
+  let hostPresenceRoom = null;
 
   function emitStatus() {
     for (const listener of statusListeners) {
@@ -123,12 +123,12 @@ export function createLocalBackend() {
       emitStatus();
       settleOpenWaiters();
 
-      // Re-subscribe every active path and restore host presence after a drop.
+      // Re-subscribe every active path after a drop.
       for (const [subId, subscription] of subscriptions) {
         sendNow({ type: 'subscribe', subId, path: subscription.path });
       }
-      if (presenceRoom) {
-        sendNow({ type: 'registerHostPresence', roomCode: presenceRoom });
+      if (hostPresenceRoom) {
+        sendNow({ type: 'registerHostPresence', roomCode: hostPresenceRoom });
       }
       void syncClock();
     });
@@ -247,7 +247,6 @@ export function createLocalBackend() {
   }
 
   function registerHostPresence(roomCode) {
-    presenceRoom = roomCode;
     if (connected) sendNow({ type: 'registerHostPresence', roomCode });
     else connect();
   }
@@ -255,6 +254,31 @@ export function createLocalBackend() {
   function heartbeatHost(roomCode, hostId = null) {
     if (connected) return request('heartbeatHost', { roomCode, hostId });
     return Promise.resolve({ ok: false, error: 'offline' });
+  }
+
+  /**
+   * Ask the local server which of its addresses phones can reach. This is
+   * independent of how the host page was opened, so localhost or a VPN address
+   * in the browser never leaks into the QR code or join link.
+   */
+  async function getLanAddress() {
+    const httpUrl = `${pageProtocol}//${hostname}:${SERVER_PORT}/lan-address`;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
+    try {
+      const response = await fetch(httpUrl, controller ? { signal: controller.signal } : undefined);
+      if (!response.ok) return null;
+      const data = await response.json();
+      const address = typeof data?.address === 'string' && data.address ? data.address : null;
+      const addresses = Array.isArray(data?.addresses)
+        ? data.addresses.filter((item) => typeof item === 'string' && item)
+        : [];
+      return { address, addresses };
+    } catch {
+      return null;
+    } finally {
+      if (timer) window.clearTimeout(timer);
+    }
   }
 
   function claimKey(claim) {
@@ -275,7 +299,8 @@ export function createLocalBackend() {
     onStatus,
     registerHostPresence,
     heartbeatHost,
-    createRoom: (roomCode, hostId, room) =>
+    getLanAddress,
+      createRoom: (roomCode, hostId, room) =>
       request('createRoom', { roomCode, hostId, room }),
     joinRoom: (roomCode, playerId, name, card) =>
       request('joinRoom', { roomCode, playerId, name, card }),
@@ -285,24 +310,29 @@ export function createLocalBackend() {
       request('leaveWaitlist', { roomCode, playerId }),
     rerollPlayerCard: (roomCode, playerId) =>
       request('rerollPlayerCard', { roomCode, playerId }),
-    removePlayer: async (roomCode, playerId) => {
-      // Compose from generic primitives so this works even if the running local
-      // server predates the removePlayer action.
-      const room = await request('get', { path: `rooms/${roomCode}` });
-      if (!room) return { ok: false, error: 'missing' };
-      const wasPlayer = Boolean(room.players?.[playerId]);
-      const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
-      if (!wasPlayer && !wasWaitlisted) return { ok: true };
-      const patch = {};
-      if (wasPlayer) {
-        patch[`players/${playerId}`] = null;
-        const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
-        patch.playerCount = remaining;
-        if (room.claim?.playerId === playerId) patch.claim = null;
+    removePlayer: async (roomCode, playerId, reason = 'host') => {
+      // Prefer the server action (atomic + tombstone + claim guard). Fallback for
+      // older local servers keeps behavior best-effort.
+      try {
+        return await request('removePlayer', { roomCode, playerId, reason });
+      } catch {
+        const room = await request('get', { path: `rooms/${roomCode}` });
+        if (!room) return { ok: true, removed: false, reason: 'missing-room' };
+        const wasPlayer = Boolean(room.players?.[playerId]);
+        const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+        if (!wasPlayer && !wasWaitlisted) return { ok: true, removed: false };
+        if (wasPlayer && room.claim?.playerId === playerId) return { ok: false, error: 'pending-claim' };
+        const patch = {};
+        if (wasPlayer) {
+          patch[`players/${playerId}`] = null;
+          const remaining = Object.keys(room.players ?? {}).filter((id) => id !== playerId).length;
+          patch.playerCount = remaining;
+        }
+        if (wasWaitlisted) patch[`waitlist/${playerId}`] = null;
+        patch[`removedPlayers/${playerId}`] = { reason, at: Date.now() };
+        await request('update', { path: `rooms/${roomCode}`, value: patch });
+        return { ok: true, removed: true };
       }
-      if (wasWaitlisted) patch[`waitlist/${playerId}`] = null;
-      await request('update', { path: `rooms/${roomCode}`, value: patch });
-      return { ok: true };
     },
     claimRound: (roomCode, playerId, round) =>
       request('claimRound', { roomCode, playerId, round }),
@@ -318,6 +348,7 @@ export function createLocalBackend() {
     restartGame: (roomCode) => request('restartGame', { roomCode }),
     setPaused: (roomCode, paused) => request('setPaused', { roomCode, paused }),
     setInterval: (roomCode, intervalSec) => request('setInterval', { roomCode, intervalSec }),
+    setRoomAnnouncer: (roomCode, announcer) => request('setRoomAnnouncer', { roomCode, announcer }),
     finalizeClaim: (roomCode, key) => request('finalizeClaim', { roomCode, claimKey: key }),
     rejectClaim: (roomCode, key, intervalSec) =>
       request('rejectClaim', { roomCode, claimKey: key, intervalSec }),
@@ -326,7 +357,7 @@ export function createLocalBackend() {
       try {
         return await request('closeRoom', { roomCode, hostId });
       } finally {
-        presenceRoom = null;
+      
       }
     },
     cleanupAbandonedRoom: (roomCode) => request('cleanupAbandonedRoom', { roomCode }),

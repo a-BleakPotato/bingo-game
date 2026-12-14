@@ -1,21 +1,10 @@
 #!/usr/bin/env node
-import os from 'node:os';
+import { collectLanAddresses } from '../server/lan-address.js';
 
 const PORT = 5173;
 
 function getLanAddresses() {
-  const interfaces = os.networkInterfaces();
-  const addresses = [];
-
-  for (const entries of Object.values(interfaces)) {
-    for (const entry of entries ?? []) {
-      if (entry.family === 'IPv4' && !entry.internal) {
-        addresses.push(entry.address);
-      }
-    }
-  }
-
-  return [...new Set(addresses)];
+  return collectLanAddresses().map((entry) => entry.address);
 }
 
 const addresses = getLanAddresses();
@@ -36,7 +25,7 @@ if (addresses.length === 0) {
 }
 
 lines.push('  ├──────────────────────────────────────────────────────────┤');
-lines.push('  │  Players: same Wi-Fi → scan the QR on the host screen.   │');
+lines.push('  │  Players: same network → scan the QR on the host screen. │');
 lines.push('  └──────────────────────────────────────────────────────────┘');
 lines.push('');
 

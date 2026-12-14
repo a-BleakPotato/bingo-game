@@ -216,89 +216,89 @@
                   </article>
                 </div>
 
-                <article class="board-card">
-                  <div class="section-heading board-heading">
+                <section class="rail-card controls-card" id="controlsCard">
+                  <div class="section-heading">
                     <div>
-                      <span class="section-kicker">The full board</span>
-                      <h2>75-ball board</h2>
-                    </div>
-                    <span class="board-legend"><i aria-hidden="true"></i> Called</span>
-                  </div>
-                  <div class="number-board" id="numberBoard" aria-label="Bingo number board">
-                    <div class="board-column" data-letter="B">
-                      <span class="board-column-label">B</span>
-                      <div class="board-numbers" data-column="0"></div>
-                    </div>
-                    <div class="board-column" data-letter="I">
-                      <span class="board-column-label">I</span>
-                      <div class="board-numbers" data-column="1"></div>
-                    </div>
-                    <div class="board-column" data-letter="N">
-                      <span class="board-column-label">N</span>
-                      <div class="board-numbers" data-column="2"></div>
-                    </div>
-                    <div class="board-column" data-letter="G">
-                      <span class="board-column-label">G</span>
-                      <div class="board-numbers" data-column="3"></div>
-                    </div>
-                    <div class="board-column" data-letter="O">
-                      <span class="board-column-label">O</span>
-                      <div class="board-numbers" data-column="4"></div>
+                      <span class="section-kicker">Ringmaster</span>
+                      <h2>Controls</h2>
                     </div>
                   </div>
-                </article>
+
+                  <div class="draw-mode-control">
+                    <div class="draw-mode-label">
+                      <span>Draw mode</span>
+                      <strong id="drawModeValue">Auto</strong>
+                    </div>
+                    <div class="draw-mode-toggle" id="drawModeToggle" role="group" aria-label="Draw mode">
+                      <button type="button" data-draw-mode="manual">Manual</button>
+                      <button type="button" data-draw-mode="auto">Auto</button>
+                    </div>
+                  </div>
+
+                  <div class="interval-control">
+                    <div class="interval-label">
+                      <label for="intervalRange">Auto-draw interval</label>
+                      <strong id="intervalValue">8s</strong>
+                    </div>
+                    <input type="range" id="intervalRange" min="5" max="10" step="1" value="8" aria-describedby="intervalHint" />
+                    <div class="range-ticks" aria-hidden="true"><span>5s</span><span>10s</span></div>
+                    <p class="control-hint" id="intervalHint">The next ball drops when the timer ends.</p>
+                  </div>
+
+                  <div class="controls-actions">
+                    <button class="btn btn-primary control-wide" id="nextRoundBtn" type="button" hidden>Start DOUBLE</button>
+                    <button class="btn btn-yellow control-wide" id="startAutoBtn" type="button">
+                      <span id="startAutoLabel">Start Auto Draw</span>
+                    </button>
+                    <div class="control-split">
+                      <button class="btn btn-yellow" id="drawBtn" type="button" disabled>
+                        <span>Draw ball</span>
+                      </button>
+                      <button class="btn btn-dark host-pause-btn" id="pauseBtn" type="button" disabled>
+                        <span id="pauseBtnLabel">Pause</span>
+                      </button>
+                    </div>
+                    <button class="btn btn-ghost control-wide" id="restartGameBtn" type="button">
+                      Restart game
+                    </button>
+                  </div>
+                  <p class="control-hint control-status" id="controlHint" aria-live="polite">Press Start Auto Draw when you're ready.</p>
+                </section>
               </section>
             </div>
 
             <div class="host-right game-right">
-              <section class="rail-card controls-card" id="controlsCard">
-                <div class="section-heading">
+              <article class="board-card rail-card">
+                <div class="section-heading board-heading">
                   <div>
-                    <span class="section-kicker">Ringmaster</span>
-                    <h2>Controls</h2>
+                    <span class="section-kicker">The full board</span>
+                    <h2>75-ball board</h2>
+                  </div>
+                  <span class="board-legend"><i aria-hidden="true"></i> Called</span>
+                </div>
+                <div class="number-board" id="numberBoard" aria-label="Bingo number board">
+                  <div class="board-column" data-letter="B">
+                    <span class="board-column-label">B</span>
+                    <div class="board-numbers" data-column="0"></div>
+                  </div>
+                  <div class="board-column" data-letter="I">
+                    <span class="board-column-label">I</span>
+                    <div class="board-numbers" data-column="1"></div>
+                  </div>
+                  <div class="board-column" data-letter="N">
+                    <span class="board-column-label">N</span>
+                    <div class="board-numbers" data-column="2"></div>
+                  </div>
+                  <div class="board-column" data-letter="G">
+                    <span class="board-column-label">G</span>
+                    <div class="board-numbers" data-column="3"></div>
+                  </div>
+                  <div class="board-column" data-letter="O">
+                    <span class="board-column-label">O</span>
+                    <div class="board-numbers" data-column="4"></div>
                   </div>
                 </div>
-
-                <div class="draw-mode-control">
-                  <div class="draw-mode-label">
-                    <span>Draw mode</span>
-                    <strong id="drawModeValue">Auto</strong>
-                  </div>
-                  <div class="draw-mode-toggle" id="drawModeToggle" role="group" aria-label="Draw mode">
-                    <button type="button" data-draw-mode="manual">Manual</button>
-                    <button type="button" data-draw-mode="auto">Auto</button>
-                  </div>
-                </div>
-
-                <div class="interval-control">
-                  <div class="interval-label">
-                    <label for="intervalRange">Auto-draw interval</label>
-                    <strong id="intervalValue">8s</strong>
-                  </div>
-                  <input type="range" id="intervalRange" min="5" max="10" step="1" value="8" aria-describedby="intervalHint" />
-                  <div class="range-ticks" aria-hidden="true"><span>5s</span><span>10s</span></div>
-                  <p class="control-hint" id="intervalHint">The next ball drops when the timer ends.</p>
-                </div>
-
-                <div class="controls-actions">
-                  <button class="btn btn-primary control-wide" id="nextRoundBtn" type="button" hidden>Start DOUBLE</button>
-                  <button class="btn btn-yellow control-wide" id="startAutoBtn" type="button">
-                    <span id="startAutoLabel">Start Auto Draw</span>
-                  </button>
-                  <div class="control-split">
-                    <button class="btn btn-yellow" id="drawBtn" type="button" disabled>
-                      <span>Draw ball</span>
-                    </button>
-                    <button class="btn btn-dark host-pause-btn" id="pauseBtn" type="button" disabled>
-                      <span id="pauseBtnLabel">Pause</span>
-                    </button>
-                  </div>
-                  <button class="btn btn-ghost control-wide" id="restartGameBtn" type="button">
-                    Restart game
-                  </button>
-                </div>
-                <p class="control-hint control-status" id="controlHint" aria-live="polite">Press Start Auto Draw when you?re ready.</p>
-              </section>
+              </article>
 
               <section class="rail-card players-card" id="playersCard">
                 <div class="section-heading">

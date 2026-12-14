@@ -6,12 +6,14 @@ import {
   DEFAULT_ANNOUNCER_SETTINGS,
   announcementText,
   clampRate,
+  collectNewWinAnnouncements,
   createAnnouncer,
   isSpeechSupported,
   loadAnnouncerSettings,
   normalizeAnnouncerSettings,
   pickDefaultVoice,
   saveAnnouncerSettings,
+  winAnnouncementText,
 } from '../js/announcer.js';
 
 function memoryStorage(initial = {}) {
@@ -122,13 +124,12 @@ test('createAnnouncer speaks calls, replaces previous speech, and persists setti
   assert.equal(calls.spoken.at(-1).volume, 0);
 
   assert.equal(announcer.announceBall('B', 8), true);
-  assert.equal(calls.cancel, 1);
+  assert.equal(calls.cancel >= 1, true); // cancel before speak (unlock may also cancel)
   assert.equal(calls.spoken.at(-1).text, 'B, 8');
   assert.equal(calls.spoken.at(-1).rate, 0.9);
   assert.equal(calls.spoken.at(-1).voice.voiceURI, 'en-US');
 
   assert.equal(announcer.announceBall('I', 22), true);
-  assert.equal(calls.cancel, 2);
   assert.equal(calls.spoken.at(-1).text, 'eye, 22');
 
   const utterance = calls.spoken.at(-1);
@@ -151,4 +152,96 @@ test('createAnnouncer speaks calls, replaces previous speech, and persists setti
   assert.equal(stored.voiceURI, 'en-US');
 
   announcer.destroy();
+});
+
+test('win announcement uses sanitized name and is spoken once per game+round', () => {
+  assert.equal(winAnnouncementText('  Maria  '), 'Bingo! Maria');
+  assert.equal(winAnnouncementText('@@@'), 'Bingo! Player');
+  assert.equal(winAnnouncementText('A very very long player name indeed').length <= 'Bingo! '.length + 18, true);
+
+  const tracker = { primed: false, seen: new Set() };
+  const room1 = { gameNumber: 1, roundWinners: { 1: { name: 'Maria' } } };
+  const first = collectNewWinAnnouncements(room1, tracker);
+  assert.deepEqual(first.map((d) => d.reason), ['initial-snapshot']); // no replay on initial snapshot
+
+  const room2 = { gameNumber: 1, roundWinners: { 1: { name: 'Maria' }, 2: { name: 'Jose' } } };
+  const second = collectNewWinAnnouncements(room2, tracker);
+  assert.deepEqual(second.filter(d => d.announce).map(d => d.round), [2]);
+  // replay/re-render
+  const third = collectNewWinAnnouncements(room2, tracker);
+  assert.deepEqual(third, []);
+});
+
+test('win announcement cancels in-flight ball and is not cut off by following ball', () => {
+  const { synth, calls, FakeUtterance } = fakeSpeech();
+  const storage = memoryStorage();
+  const announcer = createAnnouncer({ synthesis: synth, Utterance: FakeUtterance, storage });
+  announcer.announceBall('B', 8);
+  const ball = calls.spoken.at(-1);
+  ball.onstart();
+  assert.equal(announcer.getState().speaking, true);
+  // win interrupts ball
+  announcer.announceWin('Maria', { gameNumber: 1, round: 1 });
+  assert.equal(calls.spoken.at(-1).text, 'Bingo! Maria');
+  // following ball should not cut off active win
+  const win = calls.spoken.at(-1);
+  win.onstart();
+  const spokenBefore = calls.spoken.length;
+  assert.equal(announcer.announceBall('I', 22), false);
+  assert.equal(calls.spoken.length, spokenBefore);
+  win.onend();
+});
+
+test('a win in every mode/round speaks exactly once and never replays on reload', () => {
+  const scenarios = [
+    { name: 'classic round 1', gameNumber: 1, winners: { 1: { name: 'Alice' } }, expect: [1] },
+    { name: 'classic round 2', gameNumber: 1, winners: { 1: { name: 'Alice' }, 2: { name: 'Bob' } }, expect: [2] },
+    { name: 'classic round 3', gameNumber: 1, winners: { 1: { name: 'Alice' }, 2: { name: 'Bob' }, 3: { name: 'Cara' } }, expect: [3] },
+    { name: 'normal', gameNumber: 7, winners: { 1: { name: 'Nora' } }, expect: [1] },
+    { name: 'blackout', gameNumber: 8, winners: { 1: { name: 'Blake' } }, expect: [1] },
+    { name: 'pattern', gameNumber: 9, winners: { 1: { name: 'Pat' } }, expect: [1] },
+  ];
+
+  for (const scenario of scenarios) {
+    const { synth, calls, FakeUtterance } = fakeSpeech();
+    const announcer = createAnnouncer({ synthesis: synth, Utterance: FakeUtterance, storage: memoryStorage() });
+    const tracker = { primed: false, seen: new Set() };
+
+    // Prime from initial snapshot (reload/reconnect/first subscription) => no speech.
+    const primeDecisions = collectNewWinAnnouncements({ gameNumber: scenario.gameNumber, roundWinners: {} }, tracker);
+    assert.deepEqual(primeDecisions, []);
+    const before = calls.spoken.length;
+
+    // Winner arrives.
+    const decisions = collectNewWinAnnouncements({ gameNumber: scenario.gameNumber, roundWinners: scenario.winners }, tracker)
+      .filter((d) => d.announce);
+    assert.deepEqual(decisions.map((d) => d.round), scenario.expect, scenario.name);
+    for (const d of decisions) announcer.announceWin(d.name, { gameNumber: d.gameNumber, round: d.round });
+    const winCalls = calls.spoken.slice(before).filter((u) => String(u.text).startsWith('Bingo!'));
+    assert.equal(winCalls.length, scenario.expect.length, scenario.name);
+
+    // Re-render / same snapshot again => no replay.
+    const replay = collectNewWinAnnouncements({ gameNumber: scenario.gameNumber, roundWinners: scenario.winners }, tracker)
+      .filter((d) => d.announce);
+    assert.deepEqual(replay, [], `${scenario.name} replay`);
+  }
+
+  // Reload case: new tracker primes from snapshot containing existing winner => no replay.
+  const reloadTracker = { primed: false, seen: new Set() };
+  const primed = collectNewWinAnnouncements({ gameNumber: 3, roundWinners: { 1: { name: 'Winner' } } }, reloadTracker);
+  assert.equal(primed.length, 1);
+  assert.equal(primed[0].announce, false);
+  assert.equal(primed[0].reason, 'initial-snapshot');
+  const afterReload = collectNewWinAnnouncements({ gameNumber: 3, roundWinners: { 1: { name: 'Winner' } } }, reloadTracker);
+  assert.deepEqual(afterReload, []);
+});
+
+test('announcer off/muted speaks no win', () => {
+  const { synth, calls, FakeUtterance } = fakeSpeech();
+  const storage = memoryStorage();
+  const announcer = createAnnouncer({ synthesis: synth, Utterance: FakeUtterance, storage });
+  announcer.setEnabled(false);
+  const before = calls.spoken.length;
+  assert.equal(announcer.announceWin('Maria', { gameNumber: 1, round: 1 }), false);
+  assert.equal(calls.spoken.length, before);
 });

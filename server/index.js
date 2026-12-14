@@ -1,7 +1,11 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
+function normalizeRoomCodeLike(code) {
+  return typeof code === 'string' ? code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) : '';
+}
 import { createStore } from './store.js';
+import { collectLanAddresses } from './lan-address.js';
 
 const PORT = Number(process.env.PORT) || 3001;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -57,7 +61,7 @@ function readJsonBody(request) {
  */
 function handleHttpRequest(store, request, response) {
   response.setHeader('Access-Control-Allow-Origin', '*');
-  response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (request.method === 'OPTIONS') {
@@ -67,6 +71,15 @@ function handleHttpRequest(store, request, response) {
   }
 
   const url = new URL(request.url || '/', 'http://localhost');
+
+  if (request.method === 'GET' && url.pathname === '/lan-address') {
+    const addresses = collectLanAddresses().map((entry) => entry.address);
+    response.setHeader('Content-Type', 'application/json');
+    response.writeHead(200);
+    response.end(JSON.stringify({ address: addresses[0] ?? null, addresses }));
+    return;
+  }
+
   if (request.method !== 'POST' || url.pathname !== '/heartbeat') {
     response.writeHead(404);
     response.end();
@@ -206,7 +219,7 @@ export function createGameServer({
             break;
           }
           case 'removePlayer': {
-            sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId));
+            sendResult(ws, id, store.removePlayer(message.roomCode, message.playerId, message.reason || 'host'));
             break;
           }
           case 'rerollPlayerCard': {
@@ -269,6 +282,12 @@ export function createGameServer({
             sendResult(ws, id, store.setInterval(message.roomCode, message.intervalSec));
             break;
           }
+
+          case 'setRoomAnnouncer': {
+            sendResult(ws, id, store.setRoomAnnouncer(message.roomCode, message.announcer));
+            break;
+          }
+
           case 'finalizeClaim': {
             sendResult(ws, id, store.finalizeClaim(message.roomCode, message.claimKey));
             break;
@@ -312,26 +331,25 @@ export function createGameServer({
         ws.hostRoom = null;
       }
     });
-
-    ws.on('error', () => {
-      // The close handler performs the cleanup.
-    });
   });
 
   return {
-    wss,
-    httpServer,
     store,
-    close() {
-      return new Promise((resolve) => {
-        for (const client of wss.clients) client.terminate();
-        wss.close(() => {
-          if (!httpServer.listening) {
-            resolve();
-            return;
-          }
-          httpServer.close(() => resolve());
-        });
+    httpServer,
+    wss,
+    port() {
+      const address = httpServer.address();
+      return typeof address === 'object' && address ? address.port : PORT;
+    },
+    async close() {
+      for (const socket of wss.clients) {
+        try {
+          socket.close();
+        } catch {}
+      }
+      await new Promise((resolve) => wss.close(() => resolve()));
+      await new Promise((resolve, reject) => {
+        httpServer.close((error) => (error ? reject(error) : resolve()));
       });
     },
   };
@@ -342,6 +360,11 @@ const isMain =
 
 if (isMain) {
   const server = createGameServer();
+  const sweepTimer = setInterval(() => {
+    try { server.store.sweepStaleRooms?.(); } catch {}
+  }, 15000);
+  sweepTimer.unref?.();
+  server.httpServer.on('close', () => clearInterval(sweepTimer));
   server.httpServer.on('listening', () => {
     console.log(`Bingo local server listening on ws://${HOST}:${PORT}`);
   });

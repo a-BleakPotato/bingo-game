@@ -883,7 +883,7 @@ test('removePlayer removes a joined player, frees capacity, and is idempotent', 
     { ok: false, error: 'full' },
   );
 
-  assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
+  assert.deepEqual(store.removePlayer('KICK1', 'player-0', 'host'), { ok: true, removed: true });
   assert.equal(store.read('rooms/KICK1/players/player-0'), null);
   assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS - 1);
 
@@ -891,8 +891,8 @@ test('removePlayer removes a joined player, frees capacity, and is idempotent', 
   assert.equal(rejoin.ok, true);
   assert.equal(store.read('rooms/KICK1/playerCount'), MAX_PLAYERS);
 
-  assert.deepEqual(store.removePlayer('KICK1', 'player-0'), { ok: true });
-  assert.deepEqual(store.removePlayer('NOPE1', 'player-0'), { ok: false, error: 'missing' });
+  assert.deepEqual(store.removePlayer('KICK1', 'player-0', 'host'), { ok: true, removed: false });
+  assert.deepEqual(store.removePlayer('NOPE1', 'player-0', 'host'), { ok: true, removed: false, reason: 'missing-room' });
 });
 
 test('server rerollPlayerCard action rerolls only in lobby', async () => {
@@ -938,17 +938,17 @@ test('server rerollPlayerCard action rerolls only in lobby', async () => {
   }
 });
 
-test('removePlayer clears an active claim owned by the removed player', () => {
+test('removePlayer refuses to remove the player who holds the pending BINGO claim', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'KICK2');
   store.merge('rooms/KICK2', {
     claim: { playerId: 'alice', name: 'Alice', round: 1, claimedAt: 123 },
   });
 
-  assert.deepEqual(store.removePlayer('KICK2', 'alice'), { ok: true });
-  assert.equal(store.read('rooms/KICK2/players/alice'), null);
-  assert.equal(store.read('rooms/KICK2/claim'), null);
-  assert.equal(store.read('rooms/KICK2/playerCount'), 1);
+  assert.deepEqual(store.removePlayer('KICK2', 'alice', 'host'), { ok: false, error: 'pending-claim' });
+  assert.deepEqual(store.read('rooms/KICK2/players/alice')?.name, 'Alice');
+  assert.deepEqual(store.read('rooms/KICK2/claim')?.playerId, 'alice');
+  assert.equal(store.read('rooms/KICK2/playerCount'), 2);
 });
 
 test('removePlayer can remove a waitlisted entry without touching players', () => {
@@ -959,7 +959,8 @@ test('removePlayer can remove a waitlisted entry without touching players', () =
     waitlist: { w1: { name: 'Waiting', joinedAt: 10 } },
   });
 
-  assert.deepEqual(store.removePlayer('KICK3', 'w1'), { ok: true });
+  assert.deepEqual(store.removePlayer('KICK3', 'w1', 'host'), { ok: true, removed: true });
+  assert.deepEqual(store.read('rooms/KICK3/removedPlayers/w1')?.reason, 'host');
   assert.equal(store.read('rooms/KICK3/waitlist/w1'), null);
   assert.equal(store.read('rooms/KICK3/playerCount'), 1);
   assert.equal(store.read('rooms/KICK3/players/p1/name'), 'Hosty');

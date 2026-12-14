@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { createAnnouncer } from './announcer.js';
+import { createAnnouncer, collectNewWinAnnouncements, logAnnouncerDecision } from './announcer.js';
 import { getBackend } from './backend/index.js';
 import { getClaimKey } from './backend/claim-key.js';
 import { getElapsedMs, formatElapsed } from './elapsed.js';
@@ -168,6 +168,8 @@ const state = {
   lastBallNumber: null,
   gameNumber: null,
   playerRenderKey: '',
+  announcedWinKeys: new Set(),
+  winAnnouncementPrimed: false,
   historyRenderKey: '',
   kickingPlayerId: null,
   boardCells: new Map(),
@@ -185,6 +187,8 @@ const state = {
   skipUnloadGuard: false,
   historyGuardActive: false,
   hostUrl: '',
+  publicOrigin: window.location.origin,
+  lanDetected: false,
   confirmModal: null,
   fullscreenButton: null,
   waitlistRenderKey: '',
@@ -239,19 +243,35 @@ function formatRate(value) {
 }
 
 function buildJoinUrl(code) {
-  const url = new URL('/player.html', window.location.origin);
+  const url = new URL('/player.html', state.publicOrigin || window.location.origin);
   url.searchParams.set('room', code);
   return url.toString();
 }
 
-function showLanWarning() {
+function updateLanWarning() {
   const hostname = window.location.hostname.toLowerCase();
   const isLocal =
     hostname === 'localhost' ||
     hostname === '127.0.0.1' ||
     hostname === '::1' ||
     hostname === '[::1]';
-  dom.lanWarning.hidden = !isLocal;
+  // The local server supplies a phone-reachable address, so opening the host
+  // page through localhost is fine as long as the QR uses that address.
+  dom.lanWarning.hidden =
+    !isLocal || Boolean(state.publicOrigin && state.publicOrigin !== window.location.origin);
+}
+
+async function detectPublicOrigin() {
+  if (typeof backend?.getLanAddress !== 'function') return;
+  const info = await backend.getLanAddress();
+  if (!info?.address) return;
+
+  const port = window.location.port ? `:${window.location.port}` : '';
+  state.publicOrigin = `${window.location.protocol}//${info.address}${port}`;
+  state.lanDetected = true;
+  state.joinRenderedFor = null;
+  updateLanWarning();
+  if (state.roomCode) updateJoinDetails();
 }
 
 function setupBoard() {
@@ -454,7 +474,15 @@ function setupAnnouncer() {
   };
 
   announcer.onChange(render);
+
+  // Browsers may block speech until a user gesture; unlock opportunistically.
+  const unlockAnnouncer = () => announcer.unlock();
+  document.addEventListener('pointerdown', unlockAnnouncer, { passive: true });
+  document.addEventListener('keydown', unlockAnnouncer);
+
   render(announcer.getState());
+  // Push current host announcer config to room so players can match voice/rate.
+  void syncRoomAnnouncerSettings();
 
   dom.announcerToggle.addEventListener('click', () => {
     announcer.unlock();
@@ -468,6 +496,7 @@ function setupAnnouncer() {
 
   dom.announcerVoice.addEventListener('change', () => {
     announcer.setVoiceURI(dom.announcerVoice.value);
+    void syncRoomAnnouncerSettings();
   });
 
   dom.announcerRate.addEventListener('input', () => {
@@ -538,6 +567,9 @@ function startHostHeartbeat() {
 
 function updateConnectionPill(connected) {
   if (connected) state.everConnected = true;
+  // The first HTTP probe can run before the local server finishes booting.
+  // Retry once the WebSocket is up so the QR/link still switches to the LAN IP.
+  if (connected && !state.lanDetected) void detectPublicOrigin();
   if (!dom.connectionPill) return;
   dom.connectionPill.hidden = connected || !state.everConnected;
 }
@@ -635,7 +667,6 @@ function subscribeToConnection() {
           showFatal('This browser is not the host for that room anymore.');
           return;
         }
-        backend.registerHostPresence(state.roomCode);
         startHostHeartbeat();
       } catch {
         // The status listener will fire again after a reconnect.
@@ -682,6 +713,7 @@ function attachRoom(code) {
   updateJoinDetails();
 }
 
+
 function handleRoomSnapshot(room) {
   state.room = room;
   state.lastRoom = room;
@@ -701,6 +733,17 @@ function handleRoomSnapshot(room) {
     state.patternDraft = normalizePattern(room.pattern);
   }
 
+  const gameNumber = Number(room?.gameNumber ?? 1);
+  if (state.gameNumberAnnounced !== gameNumber) {
+    // New game: reset win tracker so winners for this game can be announced once.
+    state.winTracker = { primed: false, seen: new Set() };
+    state.gameNumberAnnounced = gameNumber;
+  }
+  if (!state.winTracker.primed) {
+    maybeAnnounceWin(room, { prime: true });
+  } else {
+    maybeAnnounceWin(room);
+  }
   render();
   scheduleAutoDraw();
   void maybeHandleClaim(room);
@@ -901,11 +944,13 @@ function renderPlayers(room) {
     );
   const count = Number(room.playerCount ?? players.length ?? 0);
   const seatsOpen = Math.max(0, MAX_PLAYERS - count);
+
   dom.playerCountDisplay.textContent = String(count);
   if (dom.playerChipLabel) {
     dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ''}`;
   }
-  dom.playerTotal.textContent = `Players ${count}/${MAX_PLAYERS} - Waitlist ${waitlist.length} - ${seatsOpen} seats open`;
+  const summaryText = `Players ${count}/${MAX_PLAYERS}${waitlist.length ? ` · Waitlist ${waitlist.length}` : ''}`;
+  dom.playerTotal.textContent = summaryText;
   if (dom.waitlistCount) dom.waitlistCount.textContent = String(waitlist.length);
   if (dom.lobbyPlayerCount) dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
   if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
@@ -932,17 +977,16 @@ function renderPlayers(room) {
       avatar.className = 'player-avatar';
       avatar.style.setProperty('--avatar-color', AVATAR_COLORS[index % AVATAR_COLORS.length]);
       avatar.textContent = getPlayerInitial(player.name);
-      avatar.setAttribute('aria-hidden', 'true');
       const name = document.createElement('span');
       name.className = 'player-name';
-      name.textContent = normalizeName(player.name) || 'Player';
+      name.textContent = player.name ?? 'Player';
       const kick = document.createElement('button');
       kick.type = 'button';
       kick.className = 'player-kick';
       kick.dataset.kickPlayer = id;
       kick.dataset.kickName = normalizeName(player.name) || 'Player';
       const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
-      kick.textContent = state.kickingPlayerId === id ? 'Kicking?' : 'Kick';
+      kick.textContent = state.kickingPlayerId === id ? 'Kicking...' : 'Kick';
       kick.disabled = state.kickingPlayerId === id || !canKick;
       kick.title = canKick ? '' : 'Pause the game to kick players';
       kick.setAttribute('aria-label', `Kick ${normalizeName(player.name) || 'player'}`);
@@ -951,51 +995,41 @@ function renderPlayers(room) {
     });
   }
 
-  function buildWaitlistRows(target) {
+  buildPlayerRows(dom.playerList, 'No players yet. The room is ready when they are.');
+  if (dom.lobbyPlayerList) buildPlayerRows(dom.lobbyPlayerList, 'No players yet. Share the code to start filling the room.');
+
+  function renderWaitlist(target, block) {
+    if (!target) return;
     target.replaceChildren();
-    waitlist.forEach(([id, entry], index) => {
+    if (block) block.hidden = waitlist.length === 0;
+    waitlist.forEach(([id, entry]) => {
       const row = document.createElement('div');
       row.className = 'waitlist-row';
-      const position = document.createElement('span');
-      position.className = 'waitlist-position';
-      position.textContent = String(index + 1);
+      const avatar = document.createElement('span');
+      avatar.className = 'player-avatar';
+      avatar.textContent = getPlayerInitial(entry.name);
       const name = document.createElement('span');
-      name.className = 'waitlist-name';
-      name.textContent = normalizeName(entry.name) || 'Player';
-      const note = document.createElement('span');
-      note.className = 'waitlist-note';
-      note.textContent = 'Next up';
-      note.title = id;
-      row.append(position, name, note);
+      name.className = 'player-name';
+      name.textContent = entry.name ?? 'Player';
+      const badge = document.createElement('span');
+      badge.className = 'waitlist-badge';
+      badge.textContent = 'Waiting';
+      const kick = document.createElement('button');
+      kick.type = 'button';
+      kick.className = 'player-kick';
+      kick.dataset.kickPlayer = id;
+      kick.dataset.kickName = normalizeName(entry.name) || 'Player';
+      const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
+      kick.textContent = state.kickingPlayerId === id ? 'Kicking...' : 'Kick';
+      kick.disabled = state.kickingPlayerId === id || !canKick;
+      kick.title = canKick ? '' : 'Pause the game to kick players';
+      row.setAttribute('aria-label', `${normalizeName(entry.name) || 'Player'}, waiting`);
+      row.append(avatar, name, badge, kick);
       target.append(row);
     });
   }
-
-  buildPlayerRows(dom.playerList, 'No players yet.');
-  if (dom.lobbyPlayerList) buildPlayerRows(dom.lobbyPlayerList, 'Invite the group. Their names will pop up here.');
-
-  if (dom.waitlistList) {
-    if (waitlist.length === 0) {
-      dom.waitlistList.replaceChildren();
-      const empty = document.createElement('p');
-      empty.className = 'empty-note';
-      empty.textContent = 'No one is waiting for a seat.';
-      dom.waitlistList.append(empty);
-    } else {
-      buildWaitlistRows(dom.waitlistList);
-    }
-  }
-  if (dom.lobbyWaitlistList) buildWaitlistRows(dom.lobbyWaitlistList);
-  if (dom.gameWaitlistBlock) dom.gameWaitlistBlock.hidden = waitlist.length === 0;
-  if (dom.lobbyWaitlistBlock) dom.lobbyWaitlistBlock.hidden = waitlist.length === 0;
-
-  if (dom.lobbyStartHint) {
-    const mode = normalizeMode(room.mode);
-    const pattern = normalizePattern(room.pattern);
-    if (count === 0) dom.lobbyStartHint.textContent = 'Waiting for at least one player to join before starting.';
-    else if (mode === 'pattern' && pattern.length === 0) dom.lobbyStartHint.textContent = 'Choose at least one pattern square before starting.';
-    else dom.lobbyStartHint.textContent = '';
-  }
+  renderWaitlist(dom.lobbyWaitlistList, dom.lobbyWaitlistBlock);
+  renderWaitlist(dom.waitlistList, dom.gameWaitlistBlock);
 }
 
 function renderBoard(room) {
@@ -1144,7 +1178,8 @@ function renderControls(room) {
     dom.startAutoBtn.classList.remove('is-running');
   }
 
-  dom.controlsCard?.classList.toggle('is-sticky', status !== 'lobby');
+  // Controls live in the left game panel (in-flow) after the layout swap.
+  dom.controlsCard?.classList.remove('is-sticky');
   if (dom.restartGameBtn) {
     dom.restartGameBtn.hidden = status === 'lobby';
     dom.restartGameBtn.disabled = status === 'lobby' || state.fatal;
@@ -1392,6 +1427,68 @@ function holdDrawLock() {
   }, DRAW_LOCK_MS);
 }
 
+
+function ensureWinTracker() {
+  if (!state.winTracker || typeof state.winTracker !== 'object') {
+    state.winTracker = { primed: false, seen: new Set() };
+  }
+  return state.winTracker;
+}
+
+function maybeAnnounceWin(room, { prime = false } = {}) {
+  const announcer = state.announcer;
+  if (!room) return;
+  const tracker = ensureWinTracker();
+  if (prime) {
+    // Prime from the current snapshot without speaking (no replay on reload/reconnect/first subscribe).
+    tracker.primed = false;
+    tracker.seen = new Set();
+    const decisions = collectNewWinAnnouncements(room, tracker);
+    for (const d of decisions) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: 'initial-snapshot', gameNumber: d.gameNumber, round: d.round, name: d.name || '' });
+    }
+    return;
+  }
+  if (!tracker.primed) {
+    // Safety: never speak before we have primed from a snapshot.
+    maybeAnnounceWin(room, { prime: true });
+    return;
+  }
+  const decisions = collectNewWinAnnouncements(room, tracker);
+  for (const d of decisions) {
+    if (!d.announce) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: d.reason || 'missing-name', gameNumber: d.gameNumber, round: d.round, name: d.name || '' });
+      continue;
+    }
+    if (!announcer?.supported) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: 'unsupported', gameNumber: d.gameNumber, round: d.round, name: d.name });
+      continue;
+    }
+    if (!announcer.getSettings().enabled) {
+      logAnnouncerDecision('skipped', { kind: 'win', reason: 'disabled', gameNumber: d.gameNumber, round: d.round, name: d.name });
+      continue;
+    }
+    // Win phrase has priority over any in-flight ball call (announcer handles cancel/priority).
+    announcer.announceWin(d.name, { gameNumber: d.gameNumber, round: d.round });
+  }
+}
+
+async function syncRoomAnnouncerSettings() {
+  if (!state.roomCode || !backend?.setRoomAnnouncer || !state.announcer) return;
+  try {
+    const settings = state.announcer.getSettings();
+    const stateNow = state.announcer.getState();
+    const selected = (stateNow.voices || []).find((v) => v.voiceURI === settings.voiceURI);
+    await backend.setRoomAnnouncer(state.roomCode, {
+      voiceURI: settings.voiceURI || '',
+      voiceName: selected?.name || '',
+      lang: selected?.lang || '',
+      rate: settings.rate,
+    });
+  } catch {
+    // Announcer sync is best-effort.
+  }
+}
 function announceDrawnBall(number) {
   const announcer = state.announcer;
   if (!announcer?.supported) return;
@@ -1760,6 +1857,12 @@ async function resolveClaim(key) {
 
   if (!result.ok) {
     showToast('The claim changed before it could be finalised.', 'info');
+  } else {
+    const latest = await backend.get(`rooms/${state.roomCode}`);
+    if (latest) {
+      state.room = latest;
+      maybeAnnounceWin(latest);
+    }
   }
 }
 
@@ -2075,7 +2178,7 @@ async function init() {
   setupPatternEditor();
   setupSettings();
   setupAnnouncer();
-  showLanWarning();
+  updateLanWarning();
   state.confirmModal = createConfirmModal({ id: 'host-confirm' });
   state.fullscreenButton = setupFullscreenToggle();
   setupUnloadGuard();
@@ -2083,6 +2186,7 @@ async function init() {
 
   try {
     backend = await getBackend();
+    await detectPublicOrigin();
     const requestedCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
     if (requestedCode.length === 5) {
       const status = await openExistingRoom(requestedCode);
