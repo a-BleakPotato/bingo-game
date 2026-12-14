@@ -1938,6 +1938,9 @@ async function closeRoom() {
     // Removing locally still lets the host leave cleanly; the server cleans up on disconnect.
   }
 
+  // Best-effort: remove the anonymous Firebase Auth user too (no-op on local).
+  try { await backend?.deleteSelfUser?.(); } catch {}
+
   window.location.replace('/');
 }
 

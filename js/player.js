@@ -205,22 +205,6 @@ let backend = null;
 
 const REMOVAL_MARKER_KEY = "bingoNight.removedSession";
 
-function readRemovalMarker() {
-    try {
-        const raw = localStorage.getItem(REMOVAL_MARKER_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== "object") return null;
-        return parsed;
-    } catch {
-        return null;
-    }
-}
-function writeRemovalMarker(marker) {
-    try {
-        localStorage.setItem(REMOVAL_MARKER_KEY, JSON.stringify(marker));
-    } catch {}
-}
 function clearRemovalMarker() {
     try {
         localStorage.removeItem(REMOVAL_MARKER_KEY);
@@ -1127,20 +1111,10 @@ function leaveRoomLocally({
     removed = false,
 } = {}) {
     const code = state.roomCode;
-    const playerId = state.playerId;
     clearTransientUi();
     detachRoomListeners();
     clearLocalRoomState(code);
-    if (removed && code && playerId) {
-        writeRemovalMarker({
-            roomCode: code,
-            playerId,
-            reason: removalReason || "left",
-            at: Date.now(),
-        });
-    } else if (!removed) {
-        clearRemovalMarker();
-    }
+    clearRemovalMarker();
     state.room = null;
     state.lastRoom = null;
     state.joined = false;
@@ -1228,6 +1202,8 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
                 );
                 return;
             }
+            // Best-effort: remove the anonymous Firebase Auth user too (no-op on local).
+            try { await backend?.deleteSelfUser?.(); } catch {}
             leaveRoomLocally({
                 goLanding: true,
                 landingMessage: removalMessage("left"),
@@ -1237,7 +1213,7 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
             return;
         }
 
-        // Lobby/name/game: remove self (idempotent, tombstone).
+        // Lobby/name/game: remove self (idempotent).
         let result = null;
         try {
             result = await backend.removePlayer(roomCode, playerId, reason);
@@ -1250,6 +1226,7 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
             return;
         }
         // If room is gone or missing, treat as success.
+        try { await backend?.deleteSelfUser?.(); } catch {}
         leaveRoomLocally({
             goLanding: true,
             landingMessage: removalMessage("left"),

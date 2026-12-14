@@ -437,7 +437,6 @@ export function createStore({
     if (wasWaitlisted) {
       updates[`waitlist/${playerId}`] = null;
     }
-    updates[`removedPlayers/${playerId}`] = { reason: safeReason, at: now() };
 
     publish(applyMerge(`rooms/${roomCode}`, updates));
     return { ok: true, removed: true };
