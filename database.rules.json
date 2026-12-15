@@ -60,17 +60,6 @@
             ".write": "auth != null && (($playerId === auth.uid) || (data.exists() && !newData.exists() && root.child('rooms/' + $roomCode + '/hostId').val() === auth.uid) || (!data.exists() && $playerId === auth.uid))"
           }
         },
-        "removedPlayers": {
-          ".read": "auth != null",
-          ".write": "auth != null",
-          "$playerId": {
-            ".write": "auth != null && (auth.uid === data.parent().parent().child('hostId').val() || auth.uid === $playerId)",
-            ".validate": "newData.val() == null || (newData.hasChildren(['reason','at']) && newData.child('reason').isString() && newData.child('at').isNumber() && (newData.child('reason').val() == 'left' || newData.child('reason').val() == 'inactive' || newData.child('reason').val() == 'host'))",
-            "$other": {
-              ".validate": false
-            }
-          }
-        },
         "announcer": {
           ".write": "auth != null && auth.uid === data.parent().child('hostId').val()",
           ".validate": "newData.hasChildren()",

@@ -10,7 +10,7 @@ import {
   set as setAt,
   update as updateAt,
 } from 'firebase/database';
-import { getAuth, signInAnonymously } from 'firebase/auth';
+import { deleteUser, getAuth, signInAnonymously } from 'firebase/auth';
 import {
   ROUNDS,
   generateCard,
@@ -342,10 +342,6 @@ export async function createFirebaseBackend() {
         delete waitlist[playerId];
         room.waitlist = waitlist;
       }
-      room.removedPlayers = {
-        ...(current.removedPlayers ?? {}),
-        [playerId]: { reason: safeReason, at: serverNow() },
-      };
       result.removed = true;
       return room;
     });
@@ -1118,6 +1114,22 @@ export async function createFirebaseBackend() {
     return { ok: true };
   }
 
+  async function deleteSelfUser() {
+    // Best-effort: remove the anonymous Auth account on explicit leave/close so
+    // Auth doesn't accumulate throwaway users. RTDB room data is deleted by the
+    // room/leave logic; deleting the Auth user is a separate operation and can
+    // fail (e.g. requires-recent-login) which we intentionally ignore.
+    const current = auth.currentUser;
+    if (!current || !current.isAnonymous) return { ok: false, skipped: true };
+    try {
+      await deleteUser(current);
+      userId = null;
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+
   async function cleanupAbandonedRoom(roomCode) {
     const snapshot = await get(roomRef(roomCode));
     const room = snapshot.val();
@@ -1150,7 +1162,7 @@ export async function createFirebaseBackend() {
 
   return {
     name: 'firebase',
-    userId,
+    get userId() { return userId; },
     get: getPath,
     set: async (path, value) => setAt(ref(db, path), value),
     update: async (path, value) => updateAt(ref(db, path), value),
@@ -1188,6 +1200,7 @@ export async function createFirebaseBackend() {
     clearClaim,
     closeRoom,
     cleanupAbandonedRoom,
+    deleteSelfUser,
     claimKey: getClaimKey,
   };
 }

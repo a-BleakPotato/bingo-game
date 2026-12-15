@@ -205,22 +205,6 @@ let backend = null;
 
 const REMOVAL_MARKER_KEY = "bingoNight.removedSession";
 
-function readRemovalMarker() {
-    try {
-        const raw = localStorage.getItem(REMOVAL_MARKER_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== "object") return null;
-        return parsed;
-    } catch {
-        return null;
-    }
-}
-function writeRemovalMarker(marker) {
-    try {
-        localStorage.setItem(REMOVAL_MARKER_KEY, JSON.stringify(marker));
-    } catch {}
-}
 function clearRemovalMarker() {
     try {
         localStorage.removeItem(REMOVAL_MARKER_KEY);
@@ -295,13 +279,16 @@ function setInlineError(element, message) {
 
 function updateLeaveButton() {
     if (!dom.playerSettingsBtn) return;
-    // Show settings whenever the player is in/joining a room (leave must always be available).
+    // Show settings while in/joining a room, but hide it when a round/game
+    // winner overlay is showing.
     const show =
-        state.screen === "name" ||
-        state.screen === "waitlist" ||
-        state.screen === "game" ||
-        state.joined ||
-        state.waitlisted;
+        (state.screen === "name" ||
+            state.screen === "waitlist" ||
+            state.screen === "game" ||
+            state.joined ||
+            state.waitlisted) &&
+        state.freezeMode !== "roundOver" &&
+        state.freezeMode !== "finished";
     dom.playerSettingsBtn.hidden = !show;
     dom.playerSettingsBtn.style.display = show ? "inline-grid" : "none";
     dom.playerSettingsBtn.setAttribute(
@@ -326,6 +313,7 @@ function hideFreeze() {
     dom.playerFinishPattern.hidden = true;
     dom.playerFinishPatternGrid.replaceChildren();
     dom.playerWaitingNote.hidden = true;
+    updateLeaveButton();
 }
 
 function resetDrawHeader() {
@@ -849,6 +837,11 @@ function handleRoomSnapshot(room) {
     const prevStatus = state.room?.status ?? state.lastRoomStatus ?? "";
     state.room = room;
     state.lastRoom = room;
+    // Match the host's announcer voice/rate as closely as this device allows.
+    state.announcerRoomConfig =
+        room?.announcer && typeof room.announcer === "object"
+            ? room.announcer
+            : null;
     const status = room?.status ?? "";
     if (status === "roundOver" && prevStatus !== "roundOver") {
         // Fallback trigger in case freeze rendering is skipped by UI state.
@@ -876,6 +869,10 @@ function handleRoomSnapshot(room) {
         if (!state.inactivityTick) startInactivityWatch();
         if (enteringGame) showGameScreen();
         renderGame(room, me);
+        // Announcements prime on the first snapshot, so reloads never replay
+        // old balls/wins; later snapshots call out new draws and winners.
+        announceBallFromRoom(room);
+        announceWinsFromRoom(room);
     } else {
         if (
             state.joined ||
@@ -1114,20 +1111,10 @@ function leaveRoomLocally({
     removed = false,
 } = {}) {
     const code = state.roomCode;
-    const playerId = state.playerId;
     clearTransientUi();
     detachRoomListeners();
     clearLocalRoomState(code);
-    if (removed && code && playerId) {
-        writeRemovalMarker({
-            roomCode: code,
-            playerId,
-            reason: removalReason || "left",
-            at: Date.now(),
-        });
-    } else if (!removed) {
-        clearRemovalMarker();
-    }
+    clearRemovalMarker();
     state.room = null;
     state.lastRoom = null;
     state.joined = false;
@@ -1151,6 +1138,30 @@ function leaveRoomLocally({
         return;
     }
     showCodeScreen({ message, preserveCode: false });
+}
+
+function askConfirm(options) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+        const modal = state.confirmModal;
+        if (!modal?.open) {
+            resolve(window.confirm(options?.message || "Are you sure?"));
+            return;
+        }
+        modal.open({
+            ...options,
+            onConfirm: () => {
+                modal.close({ restored: false });
+                finish(true);
+            },
+            onCancel: () => finish(false),
+        });
+    });
 }
 
 async function performLeave(reason = "left", { confirm = true } = {}) {
@@ -1191,6 +1202,8 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
                 );
                 return;
             }
+            // Best-effort: remove the anonymous Firebase Auth user too (no-op on local).
+            try { await backend?.deleteSelfUser?.(); } catch {}
             leaveRoomLocally({
                 goLanding: true,
                 landingMessage: removalMessage("left"),
@@ -1200,7 +1213,7 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
             return;
         }
 
-        // Lobby/name/game: remove self (idempotent, tombstone).
+        // Lobby/name/game: remove self (idempotent).
         let result = null;
         try {
             result = await backend.removePlayer(roomCode, playerId, reason);
@@ -1213,6 +1226,7 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
             return;
         }
         // If room is gone or missing, treat as success.
+        try { await backend?.deleteSelfUser?.(); } catch {}
         leaveRoomLocally({
             goLanding: true,
             landingMessage: removalMessage("left"),
@@ -1806,6 +1820,7 @@ function showFreeze({
 
     dom.bingoBtn.disabled = true;
     dom.playerLive.textContent = title;
+    updateLeaveButton();
 }
 
 function renderFreeze(room) {
@@ -2422,6 +2437,7 @@ function setupInactivityModal() {
 async function init() {
     state.playerId = getPlayerId();
     state.audio = createAudioManager();
+    state.confirmModal = createConfirmModal({ id: "player-confirm" });
     bindEvents();
     setupBoardSheet();
     setupSettingsSheet();

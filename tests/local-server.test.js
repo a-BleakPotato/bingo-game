@@ -960,8 +960,8 @@ test('removePlayer can remove a waitlisted entry without touching players', () =
   });
 
   assert.deepEqual(store.removePlayer('KICK3', 'w1', 'host'), { ok: true, removed: true });
-  assert.deepEqual(store.read('rooms/KICK3/removedPlayers/w1')?.reason, 'host');
   assert.equal(store.read('rooms/KICK3/waitlist/w1'), null);
+  assert.equal(store.read('rooms/KICK3/removedPlayers/w1'), null);
   assert.equal(store.read('rooms/KICK3/playerCount'), 1);
   assert.equal(store.read('rooms/KICK3/players/p1/name'), 'Hosty');
 });
