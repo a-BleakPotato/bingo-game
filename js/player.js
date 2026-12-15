@@ -176,6 +176,10 @@ const state = {
     inactivityModalOpen: false,
     inactivityRemoveTimer: null,
     inactivityListenersBound: false,
+
+    // join/waitlist confirmation guards (avoid stale-snapshot "kicked" races)
+    joinConfirmed: false,
+    waitlistConfirmed: false,
     inactivityTick: null,
     restoredSession: false,
 };
@@ -865,7 +869,9 @@ function handleRoomSnapshot(room) {
     if (me) {
         const enteringGame = !state.joined || state.screen !== "game";
         state.joined = true;
+        state.joinConfirmed = true;
         state.waitlisted = false;
+        state.waitlistConfirmed = false;
         if (!state.inactivityTick) startInactivityWatch();
         if (enteringGame) showGameScreen();
         renderGame(room, me);
@@ -874,12 +880,13 @@ function handleRoomSnapshot(room) {
         announceBallFromRoom(room);
         announceWinsFromRoom(room);
     } else {
-        if (
-            state.joined ||
-            state.waitlisted ||
-            state.screen === "game" ||
-            state.screen === "waitlist"
-        ) {
+        const waitEntry = room.waitlist?.[state.playerId];
+
+        // Only treat "missing from room" as a real removal after we've actually
+        // seen this client present in a snapshot. This prevents a stale snapshot
+        // (right after join/waitlist succeeds) from looking like an immediate kick.
+        const wasConfirmedPresent = state.joinConfirmed || state.waitlistConfirmed;
+        if (wasConfirmedPresent && !(waitEntry && typeof waitEntry === 'object')) {
             leaveRoomLocally({
                 goLanding: true,
                 landingMessage: "You were removed from this room.",
@@ -887,14 +894,22 @@ function handleRoomSnapshot(room) {
             return;
         }
 
-        const waitEntry = room.waitlist?.[state.playerId];
+        // During an in-flight join/waitlist (optimistic local screen) ignore a
+        // stale snapshot that doesn't include us yet.
+        if (!wasConfirmedPresent && (state.screen === "game" || state.screen === "waitlist")) {
+            return;
+        }
+
         if (waitEntry && typeof waitEntry === "object") {
+            state.waitlisted = true;
+            state.waitlistConfirmed = true;
+            state.joined = false;
+            state.joinConfirmed = false;
             if (state.playerId) {
                 if (!state.inactivityTick) startInactivityWatch();
             }
             const position = waitlistPositionFor(room.waitlist, state.playerId);
             if (state.screen === "waitlist") {
-                state.waitlisted = true;
                 state.waitlistPosition = position;
                 dom.waitlistPosition.textContent = `#${position}`;
                 dom.waitlistNote.textContent =
@@ -906,6 +921,7 @@ function handleRoomSnapshot(room) {
             }
         } else if (room.status === "lobby") {
             state.waitlisted = false;
+            state.waitlistConfirmed = false;
             if (state.screen !== "name") {
                 showNameScreen();
             } else {
@@ -932,12 +948,6 @@ function handleRoomSnapshot(room) {
                     "This game is in progress. Join the waitlist to get in when the next game starts (if a seat is open).",
                 );
             }
-        } else if (state.screen === "waitlist") {
-            state.waitlisted = false;
-            showCodeScreen({
-                message:
-                    "You’ve left the waitlist. Ask the host for a room with an open seat.",
-            });
         } else {
             showCodeScreen({
                 message:
@@ -1015,12 +1025,18 @@ async function joinRoom(event) {
                     state.waitlisted = true;
                     showWaitlistScreen({
                         position: wait.position,
-                        note: "This game is in progress. You’ll get a fresh card when the host starts another game.",
+                        note: "This game is in progress. You?ll get a fresh card when the host starts another game.",
                     });
                     showToast(
-                        `Game in progress — you’re #${wait.position || 1} on the waitlist.`,
+                        `Game in progress ? you?re #${wait.position || 1} on the waitlist.`,
                         "info",
                     );
+                    // Confirm with a fresh snapshot (avoids stale-snapshot race that can
+                    // look like an immediate kick right after joining the waitlist).
+                    try {
+                        const latest = await backend.get(`rooms/${state.roomCode}`);
+                        if (latest) handleRoomSnapshot(latest);
+                    } catch {}
                     return;
                 }
                 if (wait.error === "full") {
@@ -1119,6 +1135,8 @@ function leaveRoomLocally({
     state.lastRoom = null;
     state.joined = false;
     state.waitlisted = false;
+    state.joinConfirmed = false;
+    state.waitlistConfirmed = false;
     state.waitlistPosition = 0;
     state.roomCode = null;
     state.renderedCardKey = "";
@@ -2204,6 +2222,9 @@ function canRunInactivity(room = state.room) {
         return false;
     if (state.screen === "code") return false;
     if (state.removedHandled) return false;
+    // Only seated players are subject to inactivity removal. Waitlisted/name-screen
+    // users are not occupying a game seat and should not be timed out while waiting.
+    if (!state.joined) return false;
     if (
         dom.freezeOverlay &&
         dom.freezeOverlay.hidden === false &&
@@ -2212,15 +2233,7 @@ function canRunInactivity(room = state.room) {
         return false;
     if (dom.inactivityOverlay && dom.inactivityOverlay.hidden === false)
         return true; // already showing
-    return Boolean(
-        state.roomCode &&
-        state.playerId &&
-        (state.joined ||
-            state.waitlisted ||
-            state.screen === "name" ||
-            state.screen === "waitlist" ||
-            state.screen === "game"),
-    );
+    return Boolean(state.roomCode && state.playerId && state.screen === "game");
 }
 
 function recordInteraction() {
