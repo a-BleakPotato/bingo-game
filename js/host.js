@@ -1,2228 +1,2669 @@
-import QRCode from 'qrcode';
-import { createAnnouncer, collectNewWinAnnouncements, logAnnouncerDecision } from './announcer.js';
-import { getBackend } from './backend/index.js';
-import { getClaimKey } from './backend/claim-key.js';
-import { getElapsedMs, formatElapsed } from './elapsed.js';
-import { requestFullscreenSafe, setupFullscreenToggle } from './fullscreen.js';
-import { createConfirmModal } from './modal.js';
-import { isEditableTarget, shouldHandleShortcut } from './shortcuts.js';
+import QRCode from "qrcode";
 import {
-  DEFAULT_INTERVAL_SEC,
-  HOST_GRACE_MS,
-  MAX_PLAYERS,
-  ROOMS_FULL_MESSAGE,
-  clampIntervalSec,
-} from './limits.js';
+    createAnnouncer,
+    collectNewWinAnnouncements,
+    logAnnouncerDecision,
+} from "./announcer.js";
+import { getBackend } from "./backend/index.js";
+import { getClaimKey } from "./backend/claim-key.js";
+import { getElapsedMs, formatElapsed } from "./elapsed.js";
+import { requestFullscreenSafe, setupFullscreenToggle } from "./fullscreen.js";
+import { createConfirmModal } from "./modal.js";
+import { isEditableTarget, shouldHandleShortcut } from "./shortcuts.js";
 import {
-  COLUMNS,
-  FREE_INDEX,
-  PATTERN_PRESETS,
-  ROUNDS,
-  formatBall,
-  generateCard,
-  generateRoomCode,
-  getModeMeta,
-  getPlayerInitial,
-  getRoundMeta,
-  getRoundName,
-  getWinnersByRound,
-  isSingleRoundMode,
-  isValidPattern,
-  normalizeMode,
-  normalizeName,
-  normalizePattern,
-  pickRandomPatternPreset,
-  normalizeRoomCode,
-  numberToLetter,
-  shuffle,
-  validateClaim,
-} from './game-logic.js';
+    DEFAULT_INTERVAL_SEC,
+    HOST_GRACE_MS,
+    MAX_PLAYERS,
+    ROOMS_FULL_MESSAGE,
+    clampIntervalSec,
+} from "./limits.js";
+import {
+    COLUMNS,
+    FREE_INDEX,
+    PATTERN_PRESETS,
+    ROUNDS,
+    formatBall,
+    generateCard,
+    generateRoomCode,
+    getModeMeta,
+    getPlayerInitial,
+    getRoundMeta,
+    getRoundName,
+    getWinnersByRound,
+    isSingleRoundMode,
+    isValidPattern,
+    normalizeMode,
+    normalizeName,
+    normalizePattern,
+    pickRandomPatternPreset,
+    normalizeRoomCode,
+    numberToLetter,
+    shuffle,
+    validateClaim,
+} from "./game-logic.js";
 
-const HOST_ID_KEY = 'bingoNight.hostId';
+const HOST_ID_KEY = "bingoNight.hostId";
 const ALL_NUMBERS = Array.from({ length: 75 }, (_, index) => index + 1);
-const AVATAR_COLORS = ['#ff4f86', '#f8c84a', '#5ce7d3', '#a69fff', '#ff9d61', '#71d6ff'];
+const AVATAR_COLORS = [
+    "#ff4f86",
+    "#f8c84a",
+    "#5ce7d3",
+    "#a69fff",
+    "#ff9d61",
+    "#71d6ff",
+];
 const DRAW_LOCK_MS = 500;
 
 const $ = (id) => document.getElementById(id);
 
 const dom = {
-  lanWarning: $('lanWarning'),
-  roomCodeDisplay: $('roomCodeDisplay'),
-  joinCode: $('joinCode'),
-  joinUrlDisplay: $('joinUrlDisplay'),
-  roomQr: $('roomQr'),
-  qrLoading: $('qrLoading'),
-  copyJoinBtn: $('copyJoinBtn'),
-  playerCountDisplay: $('playerCountDisplay'),
-  playerChipLabel: $('playerChipLabel'),
-  playerTotal: $('playerTotal'),
-  playerList: $('playerList'),
-  roundKicker: $('roundKicker'),
-  roundName: $('roundName'),
-  roundDescription: $('roundDescription'),
-  hostPatternPreviewWrap: $('hostPatternPreviewWrap'),
-  hostPatternPreview: $('hostPatternPreview'),
-  gameStatePill: $('gameStatePill'),
-  countdownCard: $('countdownCard'),
-  countdownCaption: $('countdownCaption'),
-  countdownValue: $('countdownValue'),
-  currentBall: $('currentBall'),
-  currentLetter: $('currentLetter'),
-  currentNumber: $('currentNumber'),
-  currentBallNote: $('currentBallNote'),
-  historyCount: $('historyCount'),
-  historyList: $('historyList'),
-  numberBoard: $('numberBoard'),
-  startGameBtn: $('startGameBtn'),
-  nextRoundBtn: $('nextRoundBtn'),
-  drawBtn: $('drawBtn'),
-  startAutoBtn: $('startAutoBtn'),
-  pauseBtn: $('pauseBtn'),
-  intervalRange: $('intervalRange'),
-  intervalValue: $('intervalValue'),
-  intervalHint: $('intervalHint'),
-  controlHint: $('controlHint'),
-  elapsedValue: $('elapsedValue'),
-  restartGameBtn: $('restartGameBtn'),
-  waitlistList: $('waitlistList'),
-  waitlistCount: $('waitlistCount'),
-  controlsCard: $('controlsCard'),
-  joinCard: $('joinCard'),
-  modeCard: $('modeCard'),
-  modeLockNote: $('modeLockNote'),
-  modePicker: $('modePicker'),
-  patternEditor: $('patternEditor'),
-  patternGrid: $('patternGrid'),
-  patternPresets: $('patternPresets'),
-  patternHint: $('patternHint'),
-  randomPatternBtn: $('randomPatternBtn'),
-  clearPatternBtn: $('clearPatternBtn'),
-  drawModeValue: $('drawModeValue'),
-  drawModeToggle: $('drawModeToggle'),
-  closeRoomBtn: $('closeRoomBtn'),
-  winnerOverlay: $('winnerOverlay'),
-  overlayEyebrow: $('overlayEyebrow'),
-  overlayTitle: $('overlayTitle'),
-  overlayMessage: $('overlayMessage'),
-  summaryList: $('summaryList'),
-  overlayPatternPreview: $('overlayPatternPreview'),
-  overlayPatternGrid: $('overlayPatternGrid'),
-  overlayAgainBtn: $('overlayAgainBtn'),
-  overlayNextBtn: $('overlayNextBtn'),
-  overlayCloseBtn: $('overlayCloseBtn'),
-  hostFatal: $('hostFatal'),
-  hostToast: $('hostToast'),
-  connectionPill: $('connectionPill'),
-  startAutoLabel: $('startAutoLabel'),
-  pauseBtnLabel: $('pauseBtnLabel'),
-  announcerToggle: $('announcerToggle'),
-  announcerIcon: $('announcerIcon'),
-  announcerToggleLabel: $('announcerToggleLabel'),
-  announcerControls: $('announcerControls'),
-  announcerVoice: $('announcerVoice'),
-  announcerRate: $('announcerRate'),
-  announcerRateValue: $('announcerRateValue'),
-  announcerTestBtn: $('announcerTestBtn'),
-  announcerUnsupported: $('announcerUnsupported'),
-  settingsBtn: $('settingsBtn'),
-  settingsDrawer: $('settingsDrawer'),
-  settingsBackdrop: $('settingsBackdrop'),
-  settingsPanel: $('settingsPanel'),
-  settingsCloseBtn: $('settingsCloseBtn'),
-  lobbyView: $('lobbyView'),
-  gameView: $('gameView'),
-  lobbyPlayerCount: $('lobbyPlayerCount'),
-  lobbyPlayerMeta: $('lobbyPlayerMeta'),
-  lobbyPlayerList: $('lobbyPlayerList'),
-  lobbyWaitlistBlock: $('lobbyWaitlistBlock'),
-  lobbyWaitlistCount: $('lobbyWaitlistCount'),
-  lobbyWaitlistList: $('lobbyWaitlistList'),
-  lobbyStartHint: $('lobbyStartHint'),
-  gameWaitlistBlock: $('gameWaitlistBlock'),
+    lanWarning: $("lanWarning"),
+    roomCodeDisplay: $("roomCodeDisplay"),
+    joinCode: $("joinCode"),
+    joinUrlDisplay: $("joinUrlDisplay"),
+    roomQr: $("roomQr"),
+    qrLoading: $("qrLoading"),
+    copyJoinBtn: $("copyJoinBtn"),
+    playerCountDisplay: $("playerCountDisplay"),
+    playerChipLabel: $("playerChipLabel"),
+    playerTotal: $("playerTotal"),
+    playerList: $("playerList"),
+    kickAllGameBtn: $("kickAllGameBtn"),
+    roundKicker: $("roundKicker"),
+    roundName: $("roundName"),
+    roundDescription: $("roundDescription"),
+    hostPatternPreviewWrap: $("hostPatternPreviewWrap"),
+    hostPatternPreview: $("hostPatternPreview"),
+    gameStatePill: $("gameStatePill"),
+    countdownCard: $("countdownCard"),
+    countdownCaption: $("countdownCaption"),
+    countdownValue: $("countdownValue"),
+    currentBall: $("currentBall"),
+    currentLetter: $("currentLetter"),
+    currentNumber: $("currentNumber"),
+    currentBallNote: $("currentBallNote"),
+    historyCount: $("historyCount"),
+    historyList: $("historyList"),
+    numberBoard: $("numberBoard"),
+    startGameBtn: $("startGameBtn"),
+    nextRoundBtn: $("nextRoundBtn"),
+    drawBtn: $("drawBtn"),
+    startAutoBtn: $("startAutoBtn"),
+    pauseBtn: $("pauseBtn"),
+    intervalRange: $("intervalRange"),
+    intervalValue: $("intervalValue"),
+    intervalHint: $("intervalHint"),
+    controlHint: $("controlHint"),
+    elapsedValue: $("elapsedValue"),
+    restartGameBtn: $("restartGameBtn"),
+    waitlistList: $("waitlistList"),
+    waitlistCount: $("waitlistCount"),
+    controlsCard: $("controlsCard"),
+    joinCard: $("joinCard"),
+    modeCard: $("modeCard"),
+    modeLockNote: $("modeLockNote"),
+    modePicker: $("modePicker"),
+    patternEditor: $("patternEditor"),
+    patternGrid: $("patternGrid"),
+    patternPresets: $("patternPresets"),
+    patternHint: $("patternHint"),
+    randomPatternBtn: $("randomPatternBtn"),
+    clearPatternBtn: $("clearPatternBtn"),
+    drawModeValue: $("drawModeValue"),
+    drawModeToggle: $("drawModeToggle"),
+    closeRoomBtn: $("closeRoomBtn"),
+    winnerOverlay: $("winnerOverlay"),
+    overlayEyebrow: $("overlayEyebrow"),
+    overlayTitle: $("overlayTitle"),
+    overlayMessage: $("overlayMessage"),
+    summaryList: $("summaryList"),
+    overlayPatternPreview: $("overlayPatternPreview"),
+    overlayPatternGrid: $("overlayPatternGrid"),
+    overlayAgainBtn: $("overlayAgainBtn"),
+    overlayNextBtn: $("overlayNextBtn"),
+    overlayCloseBtn: $("overlayCloseBtn"),
+    hostFatal: $("hostFatal"),
+    hostToast: $("hostToast"),
+    connectionPill: $("connectionPill"),
+    startAutoLabel: $("startAutoLabel"),
+    pauseBtnLabel: $("pauseBtnLabel"),
+    announcerToggle: $("announcerToggle"),
+    announcerIcon: $("announcerIcon"),
+    announcerToggleLabel: $("announcerToggleLabel"),
+    announcerControls: $("announcerControls"),
+    announcerVoice: $("announcerVoice"),
+    announcerRate: $("announcerRate"),
+    announcerRateValue: $("announcerRateValue"),
+    announcerTestBtn: $("announcerTestBtn"),
+    announcerUnsupported: $("announcerUnsupported"),
+    settingsBtn: $("settingsBtn"),
+    settingsDrawer: $("settingsDrawer"),
+    settingsBackdrop: $("settingsBackdrop"),
+    settingsPanel: $("settingsPanel"),
+    settingsCloseBtn: $("settingsCloseBtn"),
+    lobbyView: $("lobbyView"),
+    gameView: $("gameView"),
+    lobbyPlayerCount: $("lobbyPlayerCount"),
+    lobbyPlayerMeta: $("lobbyPlayerMeta"),
+    lobbyPlayerList: $("lobbyPlayerList"),
+    lobbyWaitlistBlock: $("lobbyWaitlistBlock"),
+    lobbyWaitlistCount: $("lobbyWaitlistCount"),
+    lobbyWaitlistList: $("lobbyWaitlistList"),
+    kickAllLobbyBtn: $("kickAllLobbyBtn"),
+    lobbyStartHint: $("lobbyStartHint"),
+    gameWaitlistBlock: $("gameWaitlistBlock"),
 };
 
 let backend = null;
 
 const state = {
-  hostId: null,
-  roomCode: null,
-  room: null,
-  lastRoom: null,
-  pool: [],
-  poolReady: false,
-  roomUnsub: null,
-  connectionUnsub: null,
-  everConnected: false,
-  autoTimer: null,
-  countdownTimer: null,
-  heartbeatTimer: null,
-  toastTimer: null,
-  drawInFlight: false,
-  validatingClaim: false,
-  handledClaimKey: null,
-  joinRenderedFor: null,
-  qrToken: 0,
-  closing: false,
-  leaving: false,
-  fatal: false,
-  lastBallNumber: null,
-  gameNumber: null,
-  playerRenderKey: '',
-  announcedWinKeys: new Set(),
-  winAnnouncementPrimed: false,
-  historyRenderKey: '',
-  kickingPlayerId: null,
-  boardCells: new Map(),
-  patternButtons: [],
-  modeDraft: null,
-  patternDraft: [],
-  startingAnotherGame: false,
-  announcer: null,
-  drawLockUntil: 0,
-  drawLockTimer: null,
-  serverOffset: 0,
-  clockSyncedAt: 0,
-  settingsPreviousFocus: null,
-  elapsedText: '',
-  skipUnloadGuard: false,
-  historyGuardActive: false,
-  hostUrl: '',
-  publicOrigin: window.location.origin,
-  lanDetected: false,
-  confirmModal: null,
-  fullscreenButton: null,
-  waitlistRenderKey: '',
+    hostId: null,
+    roomCode: null,
+    room: null,
+    lastRoom: null,
+    pool: [],
+    poolReady: false,
+    roomUnsub: null,
+    connectionUnsub: null,
+    everConnected: false,
+    autoTimer: null,
+    countdownTimer: null,
+    heartbeatTimer: null,
+    toastTimer: null,
+    drawInFlight: false,
+    validatingClaim: false,
+    handledClaimKey: null,
+    joinRenderedFor: null,
+    qrToken: 0,
+    closing: false,
+    leaving: false,
+    fatal: false,
+    lastBallNumber: null,
+    gameNumber: null,
+    playerRenderKey: "",
+    announcedWinKeys: new Set(),
+    winAnnouncementPrimed: false,
+    historyRenderKey: "",
+    kickingPlayerId: null,
+    kickingAllPlayers: false,
+    boardCells: new Map(),
+    patternButtons: [],
+    modeDraft: null,
+    patternDraft: [],
+    startingAnotherGame: false,
+    announcer: null,
+    drawLockUntil: 0,
+    drawLockTimer: null,
+    serverOffset: 0,
+    clockSyncedAt: 0,
+    settingsPreviousFocus: null,
+    elapsedText: "",
+    skipUnloadGuard: false,
+    historyGuardActive: false,
+    hostUrl: "",
+    publicOrigin: window.location.origin,
+    lanDetected: false,
+    confirmModal: null,
+    fullscreenButton: null,
+    waitlistRenderKey: "",
 };
 
 function makeId() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  return `host-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+    return `host-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function getHostId() {
-  // Firebase Auth owns the identity there, so the anonymous uid must be the
-  // host id; RTDB rules only let that uid write the room. Local mode has no
-  // auth and keeps the stable per-browser id.
-  if (backend?.userId) return backend.userId;
-  try {
-    let id = localStorage.getItem(HOST_ID_KEY);
-    if (!id) {
-      id = makeId();
-      localStorage.setItem(HOST_ID_KEY, id);
+    // Firebase Auth owns the identity there, so the anonymous uid must be the
+    // host id; RTDB rules only let that uid write the room. Local mode has no
+    // auth and keeps the stable per-browser id.
+    if (backend?.userId) return backend.userId;
+    try {
+        let id = localStorage.getItem(HOST_ID_KEY);
+        if (!id) {
+            id = makeId();
+            localStorage.setItem(HOST_ID_KEY, id);
+        }
+        return id;
+    } catch {
+        return makeId();
     }
-    return id;
-  } catch {
-    return makeId();
-  }
 }
 
 function serverNow() {
-  return Date.now() + state.serverOffset;
+    return Date.now() + state.serverOffset;
 }
 
 async function syncServerClock() {
-  if (!backend?.serverTime) return;
-  const sentAt = Date.now();
-  try {
-    const value = await backend.serverTime();
-    const receivedAt = Date.now();
-    const offset = Number(value) + Math.round((receivedAt - sentAt) / 2) - receivedAt;
-    if (Number.isFinite(offset)) {
-      state.serverOffset = offset;
-      state.clockSyncedAt = receivedAt;
+    if (!backend?.serverTime) return;
+    const sentAt = Date.now();
+    try {
+        const value = await backend.serverTime();
+        const receivedAt = Date.now();
+        const offset =
+            Number(value) + Math.round((receivedAt - sentAt) / 2) - receivedAt;
+        if (Number.isFinite(offset)) {
+            state.serverOffset = offset;
+            state.clockSyncedAt = receivedAt;
+        }
+    } catch {
+        // Keep the last offset; the backend still owns the real timestamps.
     }
-  } catch {
-    // Keep the last offset; the backend still owns the real timestamps.
-  }
 }
 
 function formatRate(value) {
-  const rate = Number(value);
-  if (!Number.isFinite(rate)) return '0.9×';
-  return `${rate.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}×`;
+    const rate = Number(value);
+    if (!Number.isFinite(rate)) return "0.9×";
+    return `${rate.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}×`;
 }
 
 function buildJoinUrl(code) {
-  const url = new URL('/player.html', state.publicOrigin || window.location.origin);
-  url.searchParams.set('room', code);
-  return url.toString();
+    const url = new URL(
+        "/player.html",
+        state.publicOrigin || window.location.origin,
+    );
+    url.searchParams.set("room", code);
+    return url.toString();
 }
 
 function updateLanWarning() {
-  const hostname = window.location.hostname.toLowerCase();
-  const isLocal =
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '::1' ||
-    hostname === '[::1]';
-  // The local server supplies a phone-reachable address, so opening the host
-  // page through localhost is fine as long as the QR uses that address.
-  dom.lanWarning.hidden =
-    !isLocal || Boolean(state.publicOrigin && state.publicOrigin !== window.location.origin);
+    const hostname = window.location.hostname.toLowerCase();
+    const isLocal =
+        hostname === "localhost" ||
+        hostname === "127.0.0.1" ||
+        hostname === "::1" ||
+        hostname === "[::1]";
+    // The local server supplies a phone-reachable address, so opening the host
+    // page through localhost is fine as long as the QR uses that address.
+    dom.lanWarning.hidden =
+        !isLocal ||
+        Boolean(
+            state.publicOrigin && state.publicOrigin !== window.location.origin,
+        );
 }
 
 async function detectPublicOrigin() {
-  if (typeof backend?.getLanAddress !== 'function') return;
-  const info = await backend.getLanAddress();
-  if (!info?.address) return;
+    if (typeof backend?.getLanAddress !== "function") return;
+    const info = await backend.getLanAddress();
+    if (!info?.address) return;
 
-  const port = window.location.port ? `:${window.location.port}` : '';
-  state.publicOrigin = `${window.location.protocol}//${info.address}${port}`;
-  state.lanDetected = true;
-  state.joinRenderedFor = null;
-  updateLanWarning();
-  if (state.roomCode) updateJoinDetails();
+    const port = window.location.port ? `:${window.location.port}` : "";
+    state.publicOrigin = `${window.location.protocol}//${info.address}${port}`;
+    state.lanDetected = true;
+    state.joinRenderedFor = null;
+    updateLanWarning();
+    if (state.roomCode) updateJoinDetails();
 }
 
 function setupBoard() {
-  COLUMNS.forEach((column, columnIndex) => {
-    const container = dom.numberBoard.querySelector(`[data-column="${columnIndex}"]`);
-    if (!container) return;
-    for (let number = column.min; number <= column.max; number += 1) {
-      const cell = document.createElement('span');
-      cell.className = 'board-number';
-      cell.dataset.number = String(number);
-      cell.textContent = String(number);
-      cell.setAttribute('aria-label', `${column.letter} ${number}`);
-      container.append(cell);
-      state.boardCells.set(number, cell);
-    }
-  });
+    COLUMNS.forEach((column, columnIndex) => {
+        const container = dom.numberBoard.querySelector(
+            `[data-column="${columnIndex}"]`,
+        );
+        if (!container) return;
+        for (let number = column.min; number <= column.max; number += 1) {
+            const cell = document.createElement("span");
+            cell.className = "board-number";
+            cell.dataset.number = String(number);
+            cell.textContent = String(number);
+            cell.setAttribute("aria-label", `${column.letter} ${number}`);
+            container.append(cell);
+            state.boardCells.set(number, cell);
+        }
+    });
 }
 
 function renderMiniPattern(container, pattern) {
-  if (!container) return;
-  const selected = new Set(normalizePattern(pattern));
-  container.replaceChildren();
+    if (!container) return;
+    const selected = new Set(normalizePattern(pattern));
+    container.replaceChildren();
 
-  for (let index = 0; index < 25; index += 1) {
-    const cell = document.createElement('span');
-    cell.className = 'mini-pattern-cell';
-    if (selected.has(index)) cell.classList.add('is-on');
-    if (index === FREE_INDEX) cell.classList.add('is-free');
-    container.append(cell);
-  }
+    for (let index = 0; index < 25; index += 1) {
+        const cell = document.createElement("span");
+        cell.className = "mini-pattern-cell";
+        if (selected.has(index)) cell.classList.add("is-on");
+        if (index === FREE_INDEX) cell.classList.add("is-free");
+        container.append(cell);
+    }
 }
 
 function setupPatternEditor() {
-  for (let index = 0; index < 25; index += 1) {
-    const cell = document.createElement('button');
-    cell.type = 'button';
-    cell.className = 'pattern-cell';
-    cell.dataset.index = String(index);
-    cell.setAttribute('aria-pressed', 'false');
-    if (index === FREE_INDEX) cell.classList.add('is-free');
-    cell.addEventListener('click', () => {
-      const room = state.room;
-      if (!room || room.status !== 'lobby' || normalizeMode(state.modeDraft) !== 'pattern') {
-        return;
-      }
-      const next = new Set(state.patternDraft);
-      if (next.has(index)) next.delete(index);
-      else next.add(index);
-      state.patternDraft = normalizePattern([...next]);
-      void persistModeDraft();
-      renderModePicker(room);
-    });
-    dom.patternGrid.append(cell);
-    state.patternButtons.push(cell);
-  }
-
-  PATTERN_PRESETS.forEach((preset) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'pattern-preset';
-    button.textContent = preset.name;
-    button.addEventListener('click', () => {
-      const room = state.room;
-      if (!room || room.status !== 'lobby' || normalizeMode(state.modeDraft) !== 'pattern') {
-        return;
-      }
-      state.patternDraft = normalizePattern(preset.cells);
-      void persistModeDraft();
-      renderModePicker(room);
-    });
-    dom.patternPresets.append(button);
-  });
-
-  dom.clearPatternBtn.addEventListener('click', () => {
-    const room = state.room;
-    if (!room || room.status !== 'lobby' || normalizeMode(state.modeDraft) !== 'pattern') {
-      return;
+    for (let index = 0; index < 25; index += 1) {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "pattern-cell";
+        cell.dataset.index = String(index);
+        cell.setAttribute("aria-pressed", "false");
+        if (index === FREE_INDEX) cell.classList.add("is-free");
+        cell.addEventListener("click", () => {
+            const room = state.room;
+            if (
+                !room ||
+                room.status !== "lobby" ||
+                normalizeMode(state.modeDraft) !== "pattern"
+            ) {
+                return;
+            }
+            const next = new Set(state.patternDraft);
+            if (next.has(index)) next.delete(index);
+            else next.add(index);
+            state.patternDraft = normalizePattern([...next]);
+            void persistModeDraft();
+            renderModePicker(room);
+        });
+        dom.patternGrid.append(cell);
+        state.patternButtons.push(cell);
     }
-    state.patternDraft = [];
-    void persistModeDraft();
-    renderModePicker(room);
-  });
 
-  dom.randomPatternBtn?.addEventListener('click', () => {
-    const room = state.room;
-    if (!room || room.status !== 'lobby' || normalizeMode(state.modeDraft) !== 'pattern') return;
-    const pick = pickRandomPatternPreset();
-    state.patternDraft = normalizePattern(pick?.cells ?? []);
-    void persistModeDraft();
-    renderModePicker(room);
-  });
-
-  dom.modePicker.querySelectorAll('[data-mode]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const room = state.room;
-      if (!room || room.status !== 'lobby') return;
-      state.modeDraft = normalizeMode(button.dataset.mode);
-      if (state.modeDraft !== 'pattern') state.patternDraft = [];
-      void persistModeDraft();
-      renderModePicker(room);
+    PATTERN_PRESETS.forEach((preset) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "pattern-preset";
+        button.textContent = preset.name;
+        button.addEventListener("click", () => {
+            const room = state.room;
+            if (
+                !room ||
+                room.status !== "lobby" ||
+                normalizeMode(state.modeDraft) !== "pattern"
+            ) {
+                return;
+            }
+            state.patternDraft = normalizePattern(preset.cells);
+            void persistModeDraft();
+            renderModePicker(room);
+        });
+        dom.patternPresets.append(button);
     });
-  });
+
+    dom.clearPatternBtn.addEventListener("click", () => {
+        const room = state.room;
+        if (
+            !room ||
+            room.status !== "lobby" ||
+            normalizeMode(state.modeDraft) !== "pattern"
+        ) {
+            return;
+        }
+        state.patternDraft = [];
+        void persistModeDraft();
+        renderModePicker(room);
+    });
+
+    dom.randomPatternBtn?.addEventListener("click", () => {
+        const room = state.room;
+        if (
+            !room ||
+            room.status !== "lobby" ||
+            normalizeMode(state.modeDraft) !== "pattern"
+        )
+            return;
+        const pick = pickRandomPatternPreset();
+        state.patternDraft = normalizePattern(pick?.cells ?? []);
+        void persistModeDraft();
+        renderModePicker(room);
+    });
+
+    dom.modePicker.querySelectorAll("[data-mode]").forEach((button) => {
+        button.addEventListener("click", () => {
+            const room = state.room;
+            if (!room || room.status !== "lobby") return;
+            state.modeDraft = normalizeMode(button.dataset.mode);
+            if (state.modeDraft !== "pattern") state.patternDraft = [];
+            void persistModeDraft();
+            renderModePicker(room);
+        });
+    });
 }
 
 function openSettings() {
-  if (!dom.settingsDrawer || !dom.settingsDrawer.hidden) return;
-  state.settingsPreviousFocus = document.activeElement;
-  dom.settingsDrawer.hidden = false;
-  document.body.classList.add('has-modal');
-  window.setTimeout(() => dom.settingsCloseBtn?.focus({ preventScroll: true }), 30);
+    if (!dom.settingsDrawer || !dom.settingsDrawer.hidden) return;
+    state.settingsPreviousFocus = document.activeElement;
+    dom.settingsDrawer.hidden = false;
+    document.body.classList.add("has-modal");
+    window.setTimeout(
+        () => dom.settingsCloseBtn?.focus({ preventScroll: true }),
+        30,
+    );
 }
 
 function closeSettings({ restoreFocus = true } = {}) {
-  if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
-  dom.settingsDrawer.hidden = true;
-  document.body.classList.remove('has-modal');
-  if (restoreFocus && state.settingsPreviousFocus?.isConnected) {
-    state.settingsPreviousFocus.focus({ preventScroll: true });
-  }
-  state.settingsPreviousFocus = null;
+    if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
+    dom.settingsDrawer.hidden = true;
+    document.body.classList.remove("has-modal");
+    if (restoreFocus && state.settingsPreviousFocus?.isConnected) {
+        state.settingsPreviousFocus.focus({ preventScroll: true });
+    }
+    state.settingsPreviousFocus = null;
 }
 
 function setupSettings() {
-  dom.settingsBtn?.addEventListener('click', openSettings);
-  dom.settingsCloseBtn?.addEventListener('click', () => closeSettings());
-  dom.settingsBackdrop?.addEventListener('click', () => closeSettings());
-  document.addEventListener('keydown', (event) => {
-    if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeSettings();
-      return;
-    }
-    if (event.key !== 'Tab') return;
-    const items = [...dom.settingsPanel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
-      .filter((el) => !el.disabled && !el.hidden && el.offsetParent !== null);
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  });
+    dom.settingsBtn?.addEventListener("click", openSettings);
+    dom.settingsCloseBtn?.addEventListener("click", () => closeSettings());
+    dom.settingsBackdrop?.addEventListener("click", () => closeSettings());
+    document.addEventListener("keydown", (event) => {
+        if (!dom.settingsDrawer || dom.settingsDrawer.hidden) return;
+        if (event.key === "Escape") {
+            event.preventDefault();
+            closeSettings();
+            return;
+        }
+        if (event.key !== "Tab") return;
+        const items = [
+            ...dom.settingsPanel.querySelectorAll(
+                'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+            ),
+        ].filter(
+            (el) => !el.disabled && !el.hidden && el.offsetParent !== null,
+        );
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    });
 }
 
 function setupAnnouncer() {
-  const announcer = createAnnouncer();
-  state.announcer = announcer;
+    const announcer = createAnnouncer();
+    state.announcer = announcer;
 
-  if (!announcer.supported) {
-    dom.announcerToggle.hidden = true;
-    dom.announcerControls.hidden = true;
-    dom.announcerUnsupported.hidden = false;
-    return;
-  }
-
-  dom.announcerUnsupported.hidden = true;
-  let voiceSignature = '';
-
-  const render = (snapshot) => {
-    dom.announcerToggle.hidden = false;
-    dom.announcerControls.hidden = false;
-    dom.announcerToggle.classList.toggle('is-off', !snapshot.enabled);
-    dom.announcerToggle.classList.toggle('is-speaking', snapshot.speaking);
-    dom.announcerToggle.setAttribute('aria-pressed', String(snapshot.enabled));
-    dom.announcerToggle.setAttribute(
-      'aria-label',
-      snapshot.enabled ? 'Turn announcer off' : 'Turn announcer on',
-    );
-    dom.announcerIcon.textContent = snapshot.enabled ? '🔊' : '🔇';
-    dom.announcerToggleLabel.textContent = snapshot.enabled ? 'On' : 'Off';
-
-    const signature = snapshot.voices.map((voice) => voice.voiceURI).join('|');
-    if (signature !== voiceSignature) {
-      voiceSignature = signature;
-      dom.announcerVoice.replaceChildren();
-      if (snapshot.voices.length === 0) {
-        dom.announcerVoice.append(new Option('System default', ''));
-      } else {
-        snapshot.voices.forEach((voice) => {
-          const label = voice.lang ? `${voice.name} (${voice.lang})` : voice.name;
-          dom.announcerVoice.append(new Option(label, voice.voiceURI));
-        });
-      }
+    if (!announcer.supported) {
+        dom.announcerToggle.hidden = true;
+        dom.announcerControls.hidden = true;
+        dom.announcerUnsupported.hidden = false;
+        return;
     }
 
-    const hasSelectedVoice = [...dom.announcerVoice.options].some(
-      (option) => option.value === snapshot.voiceURI,
-    );
-    if (hasSelectedVoice) dom.announcerVoice.value = snapshot.voiceURI;
-    else if (!snapshot.voiceURI) dom.announcerVoice.value = '';
-    dom.announcerVoice.disabled = snapshot.voices.length === 0;
+    dom.announcerUnsupported.hidden = true;
+    let voiceSignature = "";
 
-    dom.announcerRate.value = String(snapshot.rate);
-    dom.announcerRateValue.textContent = formatRate(snapshot.rate);
-  };
+    const render = (snapshot) => {
+        dom.announcerToggle.hidden = false;
+        dom.announcerControls.hidden = false;
+        dom.announcerToggle.classList.toggle("is-off", !snapshot.enabled);
+        dom.announcerToggle.classList.toggle("is-speaking", snapshot.speaking);
+        dom.announcerToggle.setAttribute(
+            "aria-pressed",
+            String(snapshot.enabled),
+        );
+        dom.announcerToggle.setAttribute(
+            "aria-label",
+            snapshot.enabled ? "Turn announcer off" : "Turn announcer on",
+        );
+        dom.announcerIcon.textContent = snapshot.enabled ? "🔊" : "🔇";
+        dom.announcerToggleLabel.textContent = snapshot.enabled ? "On" : "Off";
 
-  announcer.onChange(render);
+        const signature = snapshot.voices
+            .map((voice) => voice.voiceURI)
+            .join("|");
+        if (signature !== voiceSignature) {
+            voiceSignature = signature;
+            dom.announcerVoice.replaceChildren();
+            if (snapshot.voices.length === 0) {
+                dom.announcerVoice.append(new Option("System default", ""));
+            } else {
+                snapshot.voices.forEach((voice) => {
+                    const label = voice.lang
+                        ? `${voice.name} (${voice.lang})`
+                        : voice.name;
+                    dom.announcerVoice.append(
+                        new Option(label, voice.voiceURI),
+                    );
+                });
+            }
+        }
 
-  // Browsers may block speech until a user gesture; unlock opportunistically.
-  const unlockAnnouncer = () => announcer.unlock();
-  document.addEventListener('pointerdown', unlockAnnouncer, { passive: true });
-  document.addEventListener('keydown', unlockAnnouncer);
+        const hasSelectedVoice = [...dom.announcerVoice.options].some(
+            (option) => option.value === snapshot.voiceURI,
+        );
+        if (hasSelectedVoice) dom.announcerVoice.value = snapshot.voiceURI;
+        else if (!snapshot.voiceURI) dom.announcerVoice.value = "";
+        dom.announcerVoice.disabled = snapshot.voices.length === 0;
 
-  render(announcer.getState());
-  // Push current host announcer config to room so players can match voice/rate.
-  void syncRoomAnnouncerSettings();
+        dom.announcerRate.value = String(snapshot.rate);
+        dom.announcerRateValue.textContent = formatRate(snapshot.rate);
+    };
 
-  dom.announcerToggle.addEventListener('click', () => {
-    announcer.unlock();
-    announcer.setEnabled(!announcer.getSettings().enabled);
-  });
+    announcer.onChange(render);
 
-  dom.announcerTestBtn.addEventListener('click', () => {
-    announcer.unlock();
-    announcer.testVoice();
-  });
+    // Browsers may block speech until a user gesture; unlock opportunistically.
+    const unlockAnnouncer = () => announcer.unlock();
+    document.addEventListener("pointerdown", unlockAnnouncer, {
+        passive: true,
+    });
+    document.addEventListener("keydown", unlockAnnouncer);
 
-  dom.announcerVoice.addEventListener('change', () => {
-    announcer.setVoiceURI(dom.announcerVoice.value);
+    render(announcer.getState());
+    // Push current host announcer config to room so players can match voice/rate.
     void syncRoomAnnouncerSettings();
-  });
 
-  dom.announcerRate.addEventListener('input', () => {
-    const rate = announcer.setRate(dom.announcerRate.value);
-    dom.announcerRateValue.textContent = formatRate(rate);
-  });
+    dom.announcerToggle.addEventListener("click", () => {
+        announcer.unlock();
+        announcer.setEnabled(!announcer.getSettings().enabled);
+    });
 
-  dom.announcerRate.addEventListener('change', () => {
-    void syncRoomAnnouncerSettings();
-  });
+    dom.announcerTestBtn.addEventListener("click", () => {
+        announcer.unlock();
+        announcer.testVoice();
+    });
+
+    dom.announcerVoice.addEventListener("change", () => {
+        announcer.setVoiceURI(dom.announcerVoice.value);
+        void syncRoomAnnouncerSettings();
+    });
+
+    dom.announcerRate.addEventListener("input", () => {
+        const rate = announcer.setRate(dom.announcerRate.value);
+        dom.announcerRateValue.textContent = formatRate(rate);
+    });
+
+    dom.announcerRate.addEventListener("change", () => {
+        void syncRoomAnnouncerSettings();
+    });
 }
 
 async function persistModeDraft() {
-  if (!state.roomCode || state.closing || state.fatal) return;
-  const mode = normalizeMode(state.modeDraft);
-  const pattern = mode === 'pattern' ? normalizePattern(state.patternDraft) : [];
-  try {
-    await backend.update(`rooms/${state.roomCode}`, { mode, pattern });
-  } catch {
-    showToast('Could not save the game mode. Try again.', 'error');
-  }
+    if (!state.roomCode || state.closing || state.fatal) return;
+    const mode = normalizeMode(state.modeDraft);
+    const pattern =
+        mode === "pattern" ? normalizePattern(state.patternDraft) : [];
+    try {
+        await backend.update(`rooms/${state.roomCode}`, { mode, pattern });
+    } catch {
+        showToast("Could not save the game mode. Try again.", "error");
+    }
 }
 
-function showToast(message, tone = 'info') {
-  clearTimeout(state.toastTimer);
-  dom.hostToast.textContent = message;
-  dom.hostToast.dataset.tone = tone;
-  dom.hostToast.classList.add('is-visible');
-  state.toastTimer = setTimeout(() => {
-    dom.hostToast.classList.remove('is-visible');
-  }, 3600);
+function showToast(message, tone = "info") {
+    clearTimeout(state.toastTimer);
+    dom.hostToast.textContent = message;
+    dom.hostToast.dataset.tone = tone;
+    dom.hostToast.classList.add("is-visible");
+    state.toastTimer = setTimeout(() => {
+        dom.hostToast.classList.remove("is-visible");
+    }, 3600);
 }
 
 function stopTimers() {
-  clearTimeout(state.autoTimer);
-  state.autoTimer = null;
-  clearInterval(state.countdownTimer);
-  state.countdownTimer = null;
-  clearTimeout(state.toastTimer);
-  state.toastTimer = null;
-  clearTimeout(state.drawLockTimer);
-  state.drawLockTimer = null;
-  state.drawLockUntil = 0;
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
+    clearInterval(state.countdownTimer);
+    state.countdownTimer = null;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+    clearTimeout(state.drawLockTimer);
+    state.drawLockTimer = null;
+    state.drawLockUntil = 0;
 }
 
 function detachRoomListeners() {
-  if (state.roomUnsub) {
-    state.roomUnsub();
-    state.roomUnsub = null;
-  }
-  if (state.connectionUnsub) {
-    state.connectionUnsub();
-    state.connectionUnsub = null;
-  }
-  clearInterval(state.heartbeatTimer);
-  state.heartbeatTimer = null;
+    if (state.roomUnsub) {
+        state.roomUnsub();
+        state.roomUnsub = null;
+    }
+    if (state.connectionUnsub) {
+        state.connectionUnsub();
+        state.connectionUnsub = null;
+    }
+    clearInterval(state.heartbeatTimer);
+    state.heartbeatTimer = null;
 }
 
 function startHostHeartbeat() {
-  clearInterval(state.heartbeatTimer);
-  state.heartbeatTimer = null;
-  if (!state.roomCode || HOST_GRACE_MS <= 0) return;
+    clearInterval(state.heartbeatTimer);
+    state.heartbeatTimer = null;
+    if (!state.roomCode || HOST_GRACE_MS <= 0) return;
 
-  const interval = Math.max(1000, Math.floor(HOST_GRACE_MS / 3));
-  state.heartbeatTimer = setInterval(() => {
-    if (!state.roomCode || state.closing || state.fatal) return;
-    void Promise.resolve(
-      backend.heartbeatHost?.(state.roomCode, state.hostId),
-    ).catch(() => {});
-  }, interval);
+    const interval = Math.max(1000, Math.floor(HOST_GRACE_MS / 3));
+    state.heartbeatTimer = setInterval(() => {
+        if (!state.roomCode || state.closing || state.fatal) return;
+        void Promise.resolve(
+            backend.heartbeatHost?.(state.roomCode, state.hostId),
+        ).catch(() => {});
+    }, interval);
 }
 
 function updateConnectionPill(connected) {
-  if (connected) state.everConnected = true;
-  // The first HTTP probe can run before the local server finishes booting.
-  // Retry once the WebSocket is up so the QR/link still switches to the LAN IP.
-  if (connected && !state.lanDetected) void detectPublicOrigin();
-  if (!dom.connectionPill) return;
-  dom.connectionPill.hidden = connected || !state.everConnected;
+    if (connected) state.everConnected = true;
+    // The first HTTP probe can run before the local server finishes booting.
+    // Retry once the WebSocket is up so the QR/link still switches to the LAN IP.
+    if (connected && !state.lanDetected) void detectPublicOrigin();
+    if (!dom.connectionPill) return;
+    dom.connectionPill.hidden = connected || !state.everConnected;
 }
 
 function showFatal(message) {
-  if (state.closing) return;
-  state.fatal = true;
-  stopTimers();
-  detachRoomListeners();
-  dom.winnerOverlay.hidden = true;
-  const title = dom.hostFatal.querySelector('h1');
-  const copy = dom.hostFatal.querySelector('p');
-  if (title) title.textContent = 'This room isn’t here anymore.';
-  if (copy) copy.textContent = message;
-  dom.hostFatal.hidden = false;
+    if (state.closing) return;
+    state.fatal = true;
+    stopTimers();
+    detachRoomListeners();
+    dom.winnerOverlay.hidden = true;
+    const title = dom.hostFatal.querySelector("h1");
+    const copy = dom.hostFatal.querySelector("p");
+    if (title) title.textContent = "This room isn’t here anymore.";
+    if (copy) copy.textContent = message;
+    dom.hostFatal.hidden = false;
 }
 
 async function createRoom() {
-  state.hostId = getHostId();
-  const createdAt = await backend.serverTime();
+    state.hostId = getHostId();
+    const createdAt = await backend.serverTime();
 
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    const code = generateRoomCode();
-    const initialRoom = {
-      createdAt,
-      hostId: state.hostId,
-      status: 'lobby',
-      mode: 'classic',
-      pattern: [],
-      gameNumber: 1,
-      round: 1,
-      playerCount: 0,
-      drawn: [],
-      current: null,
-      drawMode: 'auto',
-      autoRunning: false,
-      timer: {
-        intervalSec: DEFAULT_INTERVAL_SEC,
-        lastDrawAt: null,
-        nextDrawAt: null,
-        pausedRemainingMs: 0,
-      },
-      claim: null,
-      roundWinners: {},
-      waitlist: {},
-      startedAt: null,
-      pausedAt: null,
-      pausedTotalMs: 0,
-      finishedAt: null,
-      hostDisconnectedAt: null,
-    };
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+        const code = generateRoomCode();
+        const initialRoom = {
+            createdAt,
+            hostId: state.hostId,
+            status: "lobby",
+            mode: "classic",
+            pattern: [],
+            gameNumber: 1,
+            round: 1,
+            playerCount: 0,
+            drawn: [],
+            current: null,
+            drawMode: "auto",
+            autoRunning: false,
+            timer: {
+                intervalSec: DEFAULT_INTERVAL_SEC,
+                lastDrawAt: null,
+                nextDrawAt: null,
+                pausedRemainingMs: 0,
+            },
+            claim: null,
+            roundWinners: {},
+            waitlist: {},
+            startedAt: null,
+            pausedAt: null,
+            pausedTotalMs: 0,
+            finishedAt: null,
+            hostDisconnectedAt: null,
+        };
 
-    const result = await backend.createRoom(code, state.hostId, initialRoom);
-    if (result.ok) return code;
+        const result = await backend.createRoom(
+            code,
+            state.hostId,
+            initialRoom,
+        );
+        if (result.ok) return code;
 
-    if (result.error === 'rooms_full') {
-      throw new Error(ROOMS_FULL_MESSAGE);
+        if (result.error === "rooms_full") {
+            throw new Error(ROOMS_FULL_MESSAGE);
+        }
+        if (result.error !== "code_taken") {
+            throw new Error(
+                "The room could not be created. Please reload and try again.",
+            );
+        }
+        // Only a taken code is worth regenerating; anything else is a real failure.
     }
-    if (result.error !== 'code_taken') {
-      throw new Error('The room could not be created. Please reload and try again.');
-    }
-    // Only a taken code is worth regenerating; anything else is a real failure.
-  }
 
-  throw new Error('Could not find an available room code. Please reload and try again.');
+    throw new Error(
+        "Could not find an available room code. Please reload and try again.",
+    );
 }
 
 async function openExistingRoom(code) {
-  state.hostId = getHostId();
-  const room = await backend.get(`rooms/${code}`);
+    state.hostId = getHostId();
+    const room = await backend.get(`rooms/${code}`);
 
-  // A reload keeps the room alive for HOST_GRACE_MS. If the room survived,
-  // the same host id reclaims it; a missing room means the grace period ran
-  // out, and init() opens a fresh room instead of stranding the host.
-  if (!room) return 'missing';
-  if (room.hostId !== state.hostId) return 'forbidden';
-  return 'ok';
+    // A reload keeps the room alive for HOST_GRACE_MS. If the room survived,
+    // the same host id reclaims it; a missing room means the grace period ran
+    // out, and init() opens a fresh room instead of stranding the host.
+    if (!room) return "missing";
+    if (room.hostId !== state.hostId) return "forbidden";
+    return "ok";
 }
 
 function subscribeToConnection() {
-  if (state.connectionUnsub) state.connectionUnsub();
+    if (state.connectionUnsub) state.connectionUnsub();
 
-  state.connectionUnsub = backend.onStatus((connected) => {
-    updateConnectionPill(connected);
-    if (!connected || state.closing || state.fatal || !state.roomCode) return;
+    state.connectionUnsub = backend.onStatus((connected) => {
+        updateConnectionPill(connected);
+        if (!connected || state.closing || state.fatal || !state.roomCode)
+            return;
 
-    void (async () => {
-      try {
-        const room = await backend.get(`rooms/${state.roomCode}`);
-        if (!room) {
-          showFatal('This room was cleaned up while you were away. Start a new one from the lobby.');
-          return;
-        }
-        if (room.hostId !== state.hostId) {
-          showFatal('This browser is not the host for that room anymore.');
-          return;
-        }
-        startHostHeartbeat();
-      } catch {
-        // The status listener will fire again after a reconnect.
-      }
-    })();
-  });
+        void (async () => {
+            try {
+                const room = await backend.get(`rooms/${state.roomCode}`);
+                if (!room) {
+                    showFatal(
+                        "This room was cleaned up while you were away. Start a new one from the lobby.",
+                    );
+                    return;
+                }
+                if (room.hostId !== state.hostId) {
+                    showFatal(
+                        "This browser is not the host for that room anymore.",
+                    );
+                    return;
+                }
+                startHostHeartbeat();
+            } catch {
+                // The status listener will fire again after a reconnect.
+            }
+        })();
+    });
 
-  backend.registerHostPresence(state.roomCode);
-  startHostHeartbeat();
+    backend.registerHostPresence(state.roomCode);
+    startHostHeartbeat();
 }
 
 function attachRoom(code) {
-  state.roomCode = code;
-  state.poolReady = false;
-  state.pool = [];
-  state.playerRenderKey = '';
-  state.historyRenderKey = '';
-  state.lastBallNumber = null;
-  state.gameNumber = null;
-  state.modeDraft = null;
-  state.patternDraft = [];
+    state.roomCode = code;
+    state.poolReady = false;
+    state.pool = [];
+    state.playerRenderKey = "";
+    state.historyRenderKey = "";
+    state.lastBallNumber = null;
+    state.gameNumber = null;
+    state.modeDraft = null;
+    state.patternDraft = [];
 
-  const url = new URL(window.location.href);
-  if (url.searchParams.get('room') !== code) {
-    url.searchParams.set('room', code);
-    history.replaceState({}, '', url);
-  }
-
-  if (state.roomUnsub) state.roomUnsub();
-  state.roomUnsub = backend.subscribe(`rooms/${code}`, (room) => {
-    if (state.closing) return;
-    if (!room) {
-      showFatal('The room was closed. Head back to the lobby to start another game.');
-      return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("room") !== code) {
+        url.searchParams.set("room", code);
+        history.replaceState({}, "", url);
     }
-    if (room.hostId !== state.hostId) {
-      showFatal('This browser is not the host for that room anymore.');
-      return;
-    }
-    handleRoomSnapshot(room);
-  });
 
-  subscribeToConnection();
-  updateJoinDetails();
-  // Push the host's saved announcer settings to the new/reclaimed room so
-  // players can match the voice even if the host never touches the picker.
-  void syncRoomAnnouncerSettings();
+    if (state.roomUnsub) state.roomUnsub();
+    state.roomUnsub = backend.subscribe(`rooms/${code}`, (room) => {
+        if (state.closing) return;
+        if (!room) {
+            showFatal(
+                "The room was closed. Head back to the lobby to start another game.",
+            );
+            return;
+        }
+        if (room.hostId !== state.hostId) {
+            showFatal("This browser is not the host for that room anymore.");
+            return;
+        }
+        handleRoomSnapshot(room);
+    });
+
+    subscribeToConnection();
+    updateJoinDetails();
+    // Push the host's saved announcer settings to the new/reclaimed room so
+    // players can match the voice even if the host never touches the picker.
+    void syncRoomAnnouncerSettings();
 }
 
-
 function handleRoomSnapshot(room) {
-  state.room = room;
-  state.lastRoom = room;
+    state.room = room;
+    state.lastRoom = room;
 
-  const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
-  const roomGameNumber = Number(room.gameNumber ?? 1);
-  if (!state.poolReady || state.gameNumber !== roomGameNumber) {
-    state.pool = shuffle(ALL_NUMBERS.filter((number) => !drawn.has(number)));
-    state.poolReady = true;
-    state.gameNumber = roomGameNumber;
-  } else {
-    state.pool = state.pool.filter((number) => !drawn.has(number));
-  }
+    const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
+    const roomGameNumber = Number(room.gameNumber ?? 1);
+    if (!state.poolReady || state.gameNumber !== roomGameNumber) {
+        state.pool = shuffle(
+            ALL_NUMBERS.filter((number) => !drawn.has(number)),
+        );
+        state.poolReady = true;
+        state.gameNumber = roomGameNumber;
+    } else {
+        state.pool = state.pool.filter((number) => !drawn.has(number));
+    }
 
-  if (state.modeDraft === null) {
-    state.modeDraft = normalizeMode(room.mode);
-    state.patternDraft = normalizePattern(room.pattern);
-  }
+    if (state.modeDraft === null) {
+        state.modeDraft = normalizeMode(room.mode);
+        state.patternDraft = normalizePattern(room.pattern);
+    }
 
-  const gameNumber = Number(room?.gameNumber ?? 1);
-  if (state.gameNumberAnnounced !== gameNumber) {
-    // New game: reset win tracker so winners for this game can be announced once.
-    state.winTracker = { primed: false, seen: new Set() };
-    state.gameNumberAnnounced = gameNumber;
-  }
-  if (!state.winTracker.primed) {
-    maybeAnnounceWin(room, { prime: true });
-  } else {
-    maybeAnnounceWin(room);
-  }
-  render();
-  scheduleAutoDraw();
-  void maybeHandleClaim(room);
+    const gameNumber = Number(room?.gameNumber ?? 1);
+    if (state.gameNumberAnnounced !== gameNumber) {
+        // New game: reset win tracker so winners for this game can be announced once.
+        state.winTracker = { primed: false, seen: new Set() };
+        state.gameNumberAnnounced = gameNumber;
+    }
+    if (!state.winTracker.primed) {
+        maybeAnnounceWin(room, { prime: true });
+    } else {
+        maybeAnnounceWin(room);
+    }
+    render();
+    scheduleAutoDraw();
+    void maybeHandleClaim(room);
 
-  if (Date.now() - state.clockSyncedAt > 15_000) {
-    void syncServerClock().then(updateElapsed);
-  }
+    if (Date.now() - state.clockSyncedAt > 15_000) {
+        void syncServerClock().then(updateElapsed);
+    }
 }
 
 function updateJoinDetails() {
-  if (!state.roomCode) return;
-  dom.roomCodeDisplay.textContent = state.roomCode;
-  dom.joinCode.textContent = state.roomCode;
-  dom.joinCode.setAttribute('aria-label', `Room code ${state.roomCode}`);
+    if (!state.roomCode) return;
+    dom.roomCodeDisplay.textContent = state.roomCode;
+    dom.joinCode.textContent = state.roomCode;
+    dom.joinCode.setAttribute("aria-label", `Room code ${state.roomCode}`);
 
-  if (state.joinRenderedFor === state.roomCode) return;
-  state.joinRenderedFor = state.roomCode;
-  const joinUrl = buildJoinUrl(state.roomCode);
-  dom.joinUrlDisplay.textContent = joinUrl;
-  dom.copyJoinBtn.dataset.url = joinUrl;
-  renderQr(joinUrl);
+    if (state.joinRenderedFor === state.roomCode) return;
+    state.joinRenderedFor = state.roomCode;
+    const joinUrl = buildJoinUrl(state.roomCode);
+    dom.joinUrlDisplay.textContent = joinUrl;
+    dom.copyJoinBtn.dataset.url = joinUrl;
+    renderQr(joinUrl);
 }
 
 async function renderQr(joinUrl) {
-  const token = ++state.qrToken;
-  if (!dom.roomQr || !dom.qrLoading) return;
-  dom.roomQr.classList.remove('is-ready');
-  dom.qrLoading.hidden = false;
-  dom.qrLoading.textContent = 'Making the magic square?';
+    const token = ++state.qrToken;
+    if (!dom.roomQr || !dom.qrLoading) return;
+    dom.roomQr.classList.remove("is-ready");
+    dom.qrLoading.hidden = false;
+    dom.qrLoading.textContent = "Making the magic square?";
 
-  try {
-    const dataUrl = await QRCode.toDataURL(joinUrl, {
-      width: 480,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#171a3a', light: '#fffdf8' },
-    });
-    if (token !== state.qrToken) return;
-    dom.roomQr.onload = () => {
-      if (token !== state.qrToken) return;
-      dom.roomQr.classList.add('is-ready');
-      dom.qrLoading.hidden = true;
-    };
-    dom.roomQr.src = dataUrl;
-  } catch {
-    if (token !== state.qrToken) return;
-    dom.qrLoading.textContent = 'QR unavailable ? share the link below.';
-  }
+    try {
+        const dataUrl = await QRCode.toDataURL(joinUrl, {
+            width: 480,
+            margin: 2,
+            errorCorrectionLevel: "M",
+            color: { dark: "#171a3a", light: "#fffdf8" },
+        });
+        if (token !== state.qrToken) return;
+        dom.roomQr.onload = () => {
+            if (token !== state.qrToken) return;
+            dom.roomQr.classList.add("is-ready");
+            dom.qrLoading.hidden = true;
+        };
+        dom.roomQr.src = dataUrl;
+    } catch {
+        if (token !== state.qrToken) return;
+        dom.qrLoading.textContent = "QR unavailable ? share the link below.";
+    }
 }
 
 function render() {
-  const room = state.room;
-  if (!room) return;
-  const inLobby = room.status === 'lobby';
-  if (dom.lobbyView) dom.lobbyView.hidden = !inLobby;
-  if (dom.gameView) dom.gameView.hidden = inLobby;
-  updateJoinDetails();
-  renderRound(room);
-  renderPlayers(room);
-  renderBoard(room);
-  renderCurrentBall(room);
-  renderHistory(room);
-  renderModePicker(room);
-  renderControls(room);
-  renderOverlay(room);
-  updateCountdown();
-  updateElapsed();
+    const room = state.room;
+    if (!room) return;
+    const inLobby = room.status === "lobby";
+    if (dom.lobbyView) dom.lobbyView.hidden = !inLobby;
+    if (dom.gameView) dom.gameView.hidden = inLobby;
+    updateJoinDetails();
+    renderRound(room);
+    renderPlayers(room);
+    renderBoard(room);
+    renderCurrentBall(room);
+    renderHistory(room);
+    renderModePicker(room);
+    renderControls(room);
+    renderOverlay(room);
+    updateCountdown();
+    updateElapsed();
 }
 
 function renderModePicker(room) {
-  const inLobby = room.status === 'lobby';
-  dom.modeCard.hidden = false;
-  dom.modeCard.classList.toggle('is-locked', !inLobby);
-  if (dom.modeLockNote) dom.modeLockNote.textContent = inLobby ? 'Choose before start' : 'Locked';
-  const mode = normalizeMode(state.modeDraft);
-  const pattern = normalizePattern(state.patternDraft);
+    const inLobby = room.status === "lobby";
+    dom.modeCard.hidden = false;
+    dom.modeCard.classList.toggle("is-locked", !inLobby);
+    if (dom.modeLockNote)
+        dom.modeLockNote.textContent = inLobby
+            ? "Choose before start"
+            : "Locked";
+    const mode = normalizeMode(state.modeDraft);
+    const pattern = normalizePattern(state.patternDraft);
 
-  dom.modePicker.querySelectorAll('[data-mode]').forEach((button) => {
-    const active = button.dataset.mode === mode;
-    button.classList.toggle('is-active', active);
-    button.setAttribute('aria-pressed', String(active));
-    button.disabled = !inLobby;
-  });
+    dom.modePicker.querySelectorAll("[data-mode]").forEach((button) => {
+        const active = button.dataset.mode === mode;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+        button.disabled = !inLobby;
+    });
 
-  dom.patternEditor.hidden = mode !== 'pattern';
-  state.patternButtons.forEach((button) => {
-    const index = Number(button.dataset.index);
-    const selected = pattern.includes(index);
-    button.classList.toggle('is-on', selected);
-    button.setAttribute('aria-pressed', String(selected));
-    button.disabled = !inLobby;
-  });
+    dom.patternEditor.hidden = mode !== "pattern";
+    state.patternButtons.forEach((button) => {
+        const index = Number(button.dataset.index);
+        const selected = pattern.includes(index);
+        button.classList.toggle("is-on", selected);
+        button.setAttribute("aria-pressed", String(selected));
+        button.disabled = !inLobby;
+    });
 
-  const valid = isValidPattern(pattern);
-  dom.clearPatternBtn.disabled = !inLobby || pattern.length === 0;
-  if (dom.randomPatternBtn) dom.randomPatternBtn.disabled = !inLobby || mode !== 'pattern';
-  dom.patternHint.classList.toggle('is-error', mode === 'pattern' && !valid);
-  dom.patternHint.textContent =
-    mode === 'pattern' && !valid
-      ? 'Pick at least one cell besides the free center so the game can’t be won instantly.'
-      : 'Tap cells to build a pattern. The free center counts if selected.';
+    const valid = isValidPattern(pattern);
+    dom.clearPatternBtn.disabled = !inLobby || pattern.length === 0;
+    if (dom.randomPatternBtn)
+        dom.randomPatternBtn.disabled = !inLobby || mode !== "pattern";
+    dom.patternHint.classList.toggle("is-error", mode === "pattern" && !valid);
+    dom.patternHint.textContent =
+        mode === "pattern" && !valid
+            ? "Pick at least one cell besides the free center so the game can’t be won instantly."
+            : "Tap cells to build a pattern. The free center counts if selected.";
 
-  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
-  const canStartLobby = inLobby && playerCount > 0 && (mode !== 'pattern' || valid) && !state.fatal && !state.closing;
-  dom.startGameBtn.disabled = !canStartLobby;
-  dom.startGameBtn.title =
-    !inLobby
-      ? ''
-      : playerCount === 0
-        ? 'Wait for at least one player to join.'
-        : mode === 'pattern' && !valid
-          ? 'Choose at least one cell besides the free center.'
-          : '';
+    const playerCount = Number(
+        room.playerCount ?? Object.keys(room.players ?? {}).length,
+    );
+    const canStartLobby =
+        inLobby &&
+        playerCount > 0 &&
+        (mode !== "pattern" || valid) &&
+        !state.fatal &&
+        !state.closing;
+    dom.startGameBtn.disabled = !canStartLobby;
+    dom.startGameBtn.title = !inLobby
+        ? ""
+        : playerCount === 0
+          ? "Wait for at least one player to join."
+          : mode === "pattern" && !valid
+            ? "Choose at least one cell besides the free center."
+            : "";
 }
 
 function renderRound(room) {
-  const mode = normalizeMode(room.mode);
-  const singleRound = isSingleRoundMode(mode);
-  const meta = getRoundMeta(room.round);
-  const modeMeta = getModeMeta(mode);
-  const roundName = getRoundName(mode, room.round);
-  const status = room.status;
-  const stateLabels = {
-    lobby: 'Lobby',
-    playing: 'Playing',
-    paused: 'Paused',
-    roundOver: 'Round over',
-    finished: 'Finished',
-  };
+    const mode = normalizeMode(room.mode);
+    const singleRound = isSingleRoundMode(mode);
+    const meta = getRoundMeta(room.round);
+    const modeMeta = getModeMeta(mode);
+    const roundName = getRoundName(mode, room.round);
+    const status = room.status;
+    const stateLabels = {
+        lobby: "Lobby",
+        playing: "Playing",
+        paused: "Paused",
+        roundOver: "Round over",
+        finished: "Finished",
+    };
 
-  dom.gameStatePill.textContent = stateLabels[status] ?? 'Lobby';
-  dom.gameStatePill.dataset.state = status;
+    dom.gameStatePill.textContent = stateLabels[status] ?? "Lobby";
+    dom.gameStatePill.dataset.state = status;
 
-  const pattern = normalizePattern(room.pattern);
-  const showPattern = mode === 'pattern' && status !== 'lobby';
-  dom.hostPatternPreviewWrap.hidden = !showPattern;
-  if (showPattern) renderMiniPattern(dom.hostPatternPreview, pattern);
+    const pattern = normalizePattern(room.pattern);
+    const showPattern = mode === "pattern" && status !== "lobby";
+    dom.hostPatternPreviewWrap.hidden = !showPattern;
+    if (showPattern) renderMiniPattern(dom.hostPatternPreview, pattern);
 
-  if (status === 'lobby') {
-    dom.roundKicker.textContent = 'Waiting room';
-    dom.roundName.textContent = 'Set the scene';
-    dom.roundDescription.textContent =
-      room.playerCount > 0
-        ? `${modeMeta.name} · ${room.playerCount} ${
-            room.playerCount === 1 ? 'player is' : 'players are'
-          } in. Start when everyone has a card.`
-        : `${modeMeta.name} · Share the room code and start when your players are ready.`;
-    return;
-  }
-
-  if (status === 'paused') {
-    dom.roundKicker.textContent = `${singleRound ? modeMeta.shortName : meta.kicker} · Paused`;
-    dom.roundName.textContent = roundName;
-    dom.roundDescription.textContent = `Game paused. ${
-      singleRound ? modeMeta.description : meta.description
-    }`;
-    return;
-  }
-
-  if (status === 'roundOver') {
-    const winner = room.roundWinners?.[room.round];
-    dom.roundKicker.textContent = 'Round complete';
-    dom.roundName.textContent = roundName;
-    if (winner) {
-      dom.roundDescription.textContent = singleRound
-        ? `${winner.name} won ${modeMeta.name}.`
-        : `${winner.name} called BINGO! Start the next round when you’re ready.`;
-    } else {
-      dom.roundDescription.textContent = 'Checking the winning card against the called numbers…';
+    if (status === "lobby") {
+        dom.roundKicker.textContent = "Waiting room";
+        dom.roundName.textContent = "Set the scene";
+        dom.roundDescription.textContent =
+            room.playerCount > 0
+                ? `${modeMeta.name} · ${room.playerCount} ${
+                      room.playerCount === 1 ? "player is" : "players are"
+                  } in. Start when everyone has a card.`
+                : `${modeMeta.name} · Share the room code and start when your players are ready.`;
+        return;
     }
-    return;
-  }
 
-  if (status === 'finished') {
-    const winner = room.roundWinners?.[room.round];
-    dom.roundKicker.textContent = 'Final scores';
-    dom.roundName.textContent = 'That’s a wrap';
+    if (status === "paused") {
+        dom.roundKicker.textContent = `${singleRound ? modeMeta.shortName : meta.kicker} · Paused`;
+        dom.roundName.textContent = roundName;
+        dom.roundDescription.textContent = `Game paused. ${
+            singleRound ? modeMeta.description : meta.description
+        }`;
+        return;
+    }
+
+    if (status === "roundOver") {
+        const winner = room.roundWinners?.[room.round];
+        dom.roundKicker.textContent = "Round complete";
+        dom.roundName.textContent = roundName;
+        if (winner) {
+            dom.roundDescription.textContent = singleRound
+                ? `${winner.name} won ${modeMeta.name}.`
+                : `${winner.name} called BINGO! Start the next round when you’re ready.`;
+        } else {
+            dom.roundDescription.textContent =
+                "Checking the winning card against the called numbers…";
+        }
+        return;
+    }
+
+    if (status === "finished") {
+        const winner = room.roundWinners?.[room.round];
+        dom.roundKicker.textContent = "Final scores";
+        dom.roundName.textContent = "That’s a wrap";
+        dom.roundDescription.textContent = singleRound
+            ? `${winner?.name ?? "A player"} won ${modeMeta.name}. Start another game when you’re ready.`
+            : "All three rounds are in the books. What a night.";
+        return;
+    }
+
+    dom.roundKicker.textContent = singleRound
+        ? "Single-round game"
+        : meta.kicker;
+    dom.roundName.textContent = roundName;
     dom.roundDescription.textContent = singleRound
-      ? `${winner?.name ?? 'A player'} won ${modeMeta.name}. Start another game when you’re ready.`
-      : 'All three rounds are in the books. What a night.';
-    return;
-  }
-
-  dom.roundKicker.textContent = singleRound ? 'Single-round game' : meta.kicker;
-  dom.roundName.textContent = roundName;
-  dom.roundDescription.textContent = singleRound ? modeMeta.description : meta.description;
+        ? modeMeta.description
+        : meta.description;
 }
 
 function renderPlayers(room) {
-  const players = Object.entries(room.players ?? {}).sort(
-    ([, a], [, b]) => Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0),
-  );
-  const waitlist = Object.entries(room.waitlist ?? {})
-    .filter(([, entry]) => entry && typeof entry === 'object')
-    .sort(
-      ([aId, a], [bId, b]) =>
-        Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) || String(aId).localeCompare(String(bId)),
+    const players = Object.entries(room.players ?? {}).sort(
+        ([, a], [, b]) => Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0),
     );
-  const count = Number(room.playerCount ?? players.length ?? 0);
-  const seatsOpen = Math.max(0, MAX_PLAYERS - count);
+    const waitlist = Object.entries(room.waitlist ?? {})
+        .filter(([, entry]) => entry && typeof entry === "object")
+        .sort(
+            ([aId, a], [bId, b]) =>
+                Number(a.joinedAt ?? 0) - Number(b.joinedAt ?? 0) ||
+                String(aId).localeCompare(String(bId)),
+        );
+    const count = Number(room.playerCount ?? players.length ?? 0);
+    const seatsOpen = Math.max(0, MAX_PLAYERS - count);
 
-  dom.playerCountDisplay.textContent = String(count);
-  if (dom.playerChipLabel) {
-    dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ''}`;
-  }
-  const summaryText = `Players ${count}/${MAX_PLAYERS}${waitlist.length ? ` · Waitlist ${waitlist.length}` : ''}`;
-  dom.playerTotal.textContent = summaryText;
-  if (dom.waitlistCount) dom.waitlistCount.textContent = String(waitlist.length);
-  if (dom.lobbyPlayerCount) dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
-  if (dom.lobbyPlayerMeta) dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
-
-  const renderKey = `${state.room?.status ?? ''}|${state.kickingPlayerId ?? ''}|${count}|${players.map(([id, player]) => `${id}:${player.name}`).join('|')}|${waitlist
-    .map(([id, entry]) => `${id}:${entry.name}`)
-    .join('|')}`;
-  if (renderKey === state.playerRenderKey) return;
-  state.playerRenderKey = renderKey;
-
-  function buildPlayerRows(target, emptyText) {
-    target.replaceChildren();
-    if (players.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'empty-note';
-      empty.textContent = emptyText;
-      target.append(empty);
-      return;
+    dom.playerCountDisplay.textContent = String(count);
+    if (dom.playerChipLabel) {
+        dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ""}`;
     }
-    players.forEach(([id, player], index) => {
-      const row = document.createElement('div');
-      row.className = 'player-row';
-      const avatar = document.createElement('span');
-      avatar.className = 'player-avatar';
-      avatar.style.setProperty('--avatar-color', AVATAR_COLORS[index % AVATAR_COLORS.length]);
-      avatar.textContent = getPlayerInitial(player.name);
-      const name = document.createElement('span');
-      name.className = 'player-name';
-      name.textContent = player.name ?? 'Player';
-      const kick = document.createElement('button');
-      kick.type = 'button';
-      kick.className = 'player-kick';
-      kick.dataset.kickPlayer = id;
-      kick.dataset.kickName = normalizeName(player.name) || 'Player';
-      const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
-      kick.textContent = state.kickingPlayerId === id ? 'Kicking...' : 'Kick';
-      kick.disabled = state.kickingPlayerId === id || !canKick;
-      kick.title = canKick ? '' : 'Pause the game to kick players';
-      kick.setAttribute('aria-label', `Kick ${normalizeName(player.name) || 'player'}`);
-      row.append(avatar, name, kick);
-      target.append(row);
-    });
-  }
+    const summaryText = `Players ${count}/${MAX_PLAYERS}${waitlist.length ? ` · Waitlist ${waitlist.length}` : ""}`;
+    dom.playerTotal.textContent = summaryText;
+    if (dom.waitlistCount)
+        dom.waitlistCount.textContent = String(waitlist.length);
+    if (dom.lobbyPlayerCount)
+        dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
+    if (dom.lobbyPlayerMeta)
+        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
 
-  buildPlayerRows(dom.playerList, 'No players yet. The room is ready when they are.');
-  if (dom.lobbyPlayerList) buildPlayerRows(dom.lobbyPlayerList, 'No players yet. Share the code to start filling the room.');
+    const canKickAll =
+        (state.room?.status === "paused" || state.room?.status === "lobby") &&
+        !state.kickingAllPlayers &&
+        !state.kickingPlayerId &&
+        (players.length > 0 || waitlist.length > 0);
+    const kickAllLabel = state.kickingAllPlayers
+        ? "Kicking everyone..."
+        : "Kick All";
+    const kickAllTitle = state.kickingAllPlayers
+        ? "Removing all players"
+        : state.room?.status === "paused" || state.room?.status === "lobby"
+          ? ""
+          : "Pause the game to kick all players";
+    for (const btn of [dom.kickAllLobbyBtn, dom.kickAllGameBtn]) {
+        if (!btn) continue;
+        btn.disabled = !canKickAll;
+        btn.textContent = kickAllLabel;
+        btn.title = kickAllTitle;
+    }
 
-  function renderWaitlist(target, block) {
-    if (!target) return;
-    target.replaceChildren();
-    if (block) block.hidden = waitlist.length === 0;
-    waitlist.forEach(([id, entry]) => {
-      const row = document.createElement('div');
-      row.className = 'waitlist-row';
-      const avatar = document.createElement('span');
-      avatar.className = 'player-avatar';
-      avatar.textContent = getPlayerInitial(entry.name);
-      const name = document.createElement('span');
-      name.className = 'player-name';
-      name.textContent = entry.name ?? 'Player';
-      const badge = document.createElement('span');
-      badge.className = 'waitlist-badge';
-      badge.textContent = 'Waiting';
-      const kick = document.createElement('button');
-      kick.type = 'button';
-      kick.className = 'player-kick';
-      kick.dataset.kickPlayer = id;
-      kick.dataset.kickName = normalizeName(entry.name) || 'Player';
-      const canKick = state.room?.status === 'paused' || state.room?.status === 'lobby';
-      kick.textContent = state.kickingPlayerId === id ? 'Kicking...' : 'Kick';
-      kick.disabled = state.kickingPlayerId === id || !canKick;
-      kick.title = canKick ? '' : 'Pause the game to kick players';
-      row.setAttribute('aria-label', `${normalizeName(entry.name) || 'Player'}, waiting`);
-      row.append(avatar, name, badge, kick);
-      target.append(row);
-    });
-  }
-  renderWaitlist(dom.lobbyWaitlistList, dom.lobbyWaitlistBlock);
-  renderWaitlist(dom.waitlistList, dom.gameWaitlistBlock);
+    const renderKey = `${state.room?.status ?? ""}|${state.kickingPlayerId ?? ""}|${state.kickingAllPlayers ? "1" : "0"}|${count}|${players.map(([id, player]) => `${id}:${player.name}`).join("|")}|${waitlist
+        .map(([id, entry]) => `${id}:${entry.name}`)
+        .join("|")}`;
+    if (renderKey === state.playerRenderKey) return;
+    state.playerRenderKey = renderKey;
+
+    function buildPlayerRows(target, emptyText) {
+        target.replaceChildren();
+        if (players.length === 0) {
+            const empty = document.createElement("p");
+            empty.className = "empty-note";
+            empty.textContent = emptyText;
+            target.append(empty);
+            return;
+        }
+        players.forEach(([id, player], index) => {
+            const row = document.createElement("div");
+            row.className = "player-row";
+            const avatar = document.createElement("span");
+            avatar.className = "player-avatar";
+            avatar.style.setProperty(
+                "--avatar-color",
+                AVATAR_COLORS[index % AVATAR_COLORS.length],
+            );
+            avatar.textContent = getPlayerInitial(player.name);
+            const name = document.createElement("span");
+            name.className = "player-name";
+            name.textContent = player.name ?? "Player";
+            const kick = document.createElement("button");
+            kick.type = "button";
+            kick.className = "player-kick";
+            kick.dataset.kickPlayer = id;
+            kick.dataset.kickName = normalizeName(player.name) || "Player";
+            const canKick =
+                state.room?.status === "paused" ||
+                state.room?.status === "lobby";
+            kick.textContent =
+                state.kickingPlayerId === id ? "Kicking..." : "Kick";
+            kick.disabled = state.kickingPlayerId === id || !canKick;
+            kick.title = canKick ? "" : "Pause the game to kick players";
+            kick.setAttribute(
+                "aria-label",
+                `Kick ${normalizeName(player.name) || "player"}`,
+            );
+            row.append(avatar, name, kick);
+            target.append(row);
+        });
+    }
+
+    buildPlayerRows(
+        dom.playerList,
+        "No players yet. The room is ready when they are.",
+    );
+    if (dom.lobbyPlayerList)
+        buildPlayerRows(
+            dom.lobbyPlayerList,
+            "No players yet. Share the code to start filling the room.",
+        );
+
+    function renderWaitlist(target, block) {
+        if (!target) return;
+        target.replaceChildren();
+        if (block) block.hidden = waitlist.length === 0;
+        waitlist.forEach(([id, entry]) => {
+            const row = document.createElement("div");
+            row.className = "waitlist-row";
+            const avatar = document.createElement("span");
+            avatar.className = "player-avatar";
+            avatar.textContent = getPlayerInitial(entry.name);
+            const name = document.createElement("span");
+            name.className = "player-name";
+            name.textContent = entry.name ?? "Player";
+            const badge = document.createElement("span");
+            badge.className = "waitlist-badge";
+            badge.textContent = "Waiting";
+            const kick = document.createElement("button");
+            kick.type = "button";
+            kick.className = "player-kick";
+            kick.dataset.kickPlayer = id;
+            kick.dataset.kickName = normalizeName(entry.name) || "Player";
+            const canKick =
+                (state.room?.status === "paused" ||
+                    state.room?.status === "lobby") &&
+                !state.kickingAllPlayers;
+            kick.textContent =
+                state.kickingPlayerId === id || state.kickingAllPlayers
+                    ? "Kicking..."
+                    : "Kick";
+            kick.disabled =
+                state.kickingAllPlayers ||
+                state.kickingPlayerId === id ||
+                !canKick;
+            kick.title = canKick ? "" : "Pause the game to kick players";
+            row.setAttribute(
+                "aria-label",
+                `${normalizeName(entry.name) || "Player"}, waiting`,
+            );
+            row.append(avatar, name, badge, kick);
+            target.append(row);
+        });
+    }
+    renderWaitlist(dom.lobbyWaitlistList, dom.lobbyWaitlistBlock);
+    renderWaitlist(dom.waitlistList, dom.gameWaitlistBlock);
 }
 
 function renderBoard(room) {
-  const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
-  state.boardCells.forEach((cell, number) => {
-    const called = drawn.has(number);
-    cell.classList.toggle('is-called', called);
-    cell.setAttribute('aria-label', `${numberToLetter(number)} ${number}${called ? ', called' : ''}`);
-  });
+    const drawn = new Set(Array.isArray(room.drawn) ? room.drawn : []);
+    state.boardCells.forEach((cell, number) => {
+        const called = drawn.has(number);
+        cell.classList.toggle("is-called", called);
+        cell.setAttribute(
+            "aria-label",
+            `${numberToLetter(number)} ${number}${called ? ", called" : ""}`,
+        );
+    });
 }
 
 function renderCurrentBall(room) {
-  const current = room.current;
-  const hasBall = Boolean(
-    current && Number.isInteger(current.number) && Number.isInteger(room.drawn?.length),
-  );
+    const current = room.current;
+    const hasBall = Boolean(
+        current &&
+        Number.isInteger(current.number) &&
+        Number.isInteger(room.drawn?.length),
+    );
 
-  if (!hasBall) {
-    dom.currentBall.classList.add('is-empty');
-    dom.currentBall.classList.remove('is-popping');
-    dom.currentBall.removeAttribute('data-letter');
-    dom.currentLetter.textContent = '–';
-    dom.currentNumber.textContent = '--';
-    dom.currentBallNote.textContent =
-      room.status === 'lobby'
-        ? 'The first ball is waiting for its cue.'
-        : 'No ball has been called yet.';
-    state.lastBallNumber = null;
-    return;
-  }
+    if (!hasBall) {
+        dom.currentBall.classList.add("is-empty");
+        dom.currentBall.classList.remove("is-popping");
+        dom.currentBall.removeAttribute("data-letter");
+        dom.currentLetter.textContent = "–";
+        dom.currentNumber.textContent = "--";
+        dom.currentBallNote.textContent =
+            room.status === "lobby"
+                ? "The first ball is waiting for its cue."
+                : "No ball has been called yet.";
+        state.lastBallNumber = null;
+        return;
+    }
 
-  const letter = current.letter || numberToLetter(current.number);
-  dom.currentBall.classList.remove('is-empty');
-  dom.currentBall.dataset.letter = letter;
-  dom.currentLetter.textContent = letter;
-  dom.currentNumber.textContent = String(current.number);
+    const letter = current.letter || numberToLetter(current.number);
+    dom.currentBall.classList.remove("is-empty");
+    dom.currentBall.dataset.letter = letter;
+    dom.currentLetter.textContent = letter;
+    dom.currentNumber.textContent = String(current.number);
 
-  if (state.lastBallNumber !== current.number) {
-    state.lastBallNumber = current.number;
-    dom.currentBall.classList.remove('is-popping');
-    void dom.currentBall.offsetWidth;
-    dom.currentBall.classList.add('is-popping');
-  }
+    if (state.lastBallNumber !== current.number) {
+        state.lastBallNumber = current.number;
+        dom.currentBall.classList.remove("is-popping");
+        void dom.currentBall.offsetWidth;
+        dom.currentBall.classList.add("is-popping");
+    }
 
-  const ballNumber = Array.isArray(room.drawn) ? room.drawn.length : 0;
-  const suffix =
-    room.status === 'finished'
-      ? 'Final call.'
-      : room.status === 'roundOver'
-        ? 'The round is in the books.'
-        : `${ballNumber} of 75 called.`;
-  dom.currentBallNote.textContent = `${formatBall(current.number)} · ${suffix}`;
+    const ballNumber = Array.isArray(room.drawn) ? room.drawn.length : 0;
+    const suffix =
+        room.status === "finished"
+            ? "Final call."
+            : room.status === "roundOver"
+              ? "The round is in the books."
+              : `${ballNumber} of 75 called.`;
+    dom.currentBallNote.textContent = `${formatBall(current.number)} · ${suffix}`;
 }
 
 function renderHistory(room) {
-  const drawn = Array.isArray(room.drawn) ? room.drawn : [];
-  const renderKey = drawn.join(',');
-  if (renderKey === state.historyRenderKey) {
+    const drawn = Array.isArray(room.drawn) ? room.drawn : [];
+    const renderKey = drawn.join(",");
+    if (renderKey === state.historyRenderKey) {
+        dom.historyCount.textContent = `${drawn.length} called`;
+        return;
+    }
+    state.historyRenderKey = renderKey;
     dom.historyCount.textContent = `${drawn.length} called`;
-    return;
-  }
-  state.historyRenderKey = renderKey;
-  dom.historyCount.textContent = `${drawn.length} called`;
-  dom.historyList.replaceChildren();
+    dom.historyList.replaceChildren();
 
-  if (drawn.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty-note';
-    empty.textContent = 'No numbers called yet.';
-    dom.historyList.append(empty);
-    return;
-  }
+    if (drawn.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "empty-note";
+        empty.textContent = "No numbers called yet.";
+        dom.historyList.append(empty);
+        return;
+    }
 
-  drawn
-    .slice(-10)
-    .reverse()
-    .forEach((number) => {
-      const ball = document.createElement('span');
-      ball.className = 'history-ball';
-      ball.dataset.letter = numberToLetter(number);
-      ball.setAttribute('aria-label', formatBall(number));
+    drawn
+        .slice(-10)
+        .reverse()
+        .forEach((number) => {
+            const ball = document.createElement("span");
+            ball.className = "history-ball";
+            ball.dataset.letter = numberToLetter(number);
+            ball.setAttribute("aria-label", formatBall(number));
 
-      const letter = document.createElement('small');
-      letter.textContent = numberToLetter(number);
-      ball.append(letter, document.createTextNode(String(number)));
-      dom.historyList.append(ball);
-    });
+            const letter = document.createElement("small");
+            letter.textContent = numberToLetter(number);
+            ball.append(letter, document.createTextNode(String(number)));
+            dom.historyList.append(ball);
+        });
 }
 
 function getControlAvailability(room = state.room) {
-  const status = room?.status ?? 'lobby';
-  const drawMode = room?.drawMode === 'manual' ? 'manual' : 'auto';
-  const autoRunning = drawMode === 'auto' && room?.autoRunning === true;
-  const noBalls = state.pool.length === 0;
-  const drawLocked = Date.now() < state.drawLockUntil;
-  const busy = state.drawInFlight || drawLocked || state.fatal || Boolean(room?.claim);
+    const status = room?.status ?? "lobby";
+    const drawMode = room?.drawMode === "manual" ? "manual" : "auto";
+    const autoRunning = drawMode === "auto" && room?.autoRunning === true;
+    const noBalls = state.pool.length === 0;
+    const drawLocked = Date.now() < state.drawLockUntil;
+    const busy =
+        state.drawInFlight || drawLocked || state.fatal || Boolean(room?.claim);
 
-  return {
-    status,
-    drawMode,
-    autoRunning,
-    manualDrawEnabled: status === 'playing' && !noBalls && !busy && drawMode === 'manual',
-    autoStartEnabled:
-      status === 'playing' && !noBalls && !busy && drawMode === 'auto' && !autoRunning,
-    pauseEnabled: (status === 'playing' || status === 'paused') && !state.fatal,
-    overlayOpen: !dom.winnerOverlay.hidden,
-  };
+    return {
+        status,
+        drawMode,
+        autoRunning,
+        manualDrawEnabled:
+            status === "playing" && !noBalls && !busy && drawMode === "manual",
+        autoStartEnabled:
+            status === "playing" &&
+            !noBalls &&
+            !busy &&
+            drawMode === "auto" &&
+            !autoRunning,
+        pauseEnabled:
+            (status === "playing" || status === "paused") && !state.fatal,
+        overlayOpen: !dom.winnerOverlay.hidden,
+    };
 }
 
 function renderControls(room) {
-  const controls = getControlAvailability(room);
-  const { status, drawMode, autoRunning } = controls;
-  const mode = normalizeMode(room.mode);
-  const roundWinners = room.roundWinners ?? {};
-  const canStartNext =
-    status === 'roundOver' &&
-    mode === 'classic' &&
-    Number(room.round) < 3 &&
-    Boolean(roundWinners[room.round]);
+    const controls = getControlAvailability(room);
+    const { status, drawMode, autoRunning } = controls;
+    const mode = normalizeMode(room.mode);
+    const roundWinners = room.roundWinners ?? {};
+    const canStartNext =
+        status === "roundOver" &&
+        mode === "classic" &&
+        Number(room.round) < 3 &&
+        Boolean(roundWinners[room.round]);
 
-  dom.startGameBtn.hidden = status !== 'lobby';
-  dom.nextRoundBtn.hidden = !canStartNext;
-  if (canStartNext) {
-    dom.nextRoundBtn.textContent = `Start ${getRoundMeta(Number(room.round) + 1).name}`;
-  }
+    dom.startGameBtn.hidden = status !== "lobby";
+    dom.nextRoundBtn.hidden = !canStartNext;
+    if (canStartNext) {
+        dom.nextRoundBtn.textContent = `Start ${getRoundMeta(Number(room.round) + 1).name}`;
+    }
 
-  const noBalls = state.pool.length === 0;
-  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
-  const pattern = normalizePattern(room.pattern);
-  const canStartLobby = status === 'lobby' && playerCount > 0 && (mode !== 'pattern' || pattern.length > 0) && !state.fatal && !state.closing;
-  dom.startGameBtn.disabled = !canStartLobby;
-  dom.startGameBtn.title = playerCount === 0 ? 'Wait for at least one player to join.' : (mode === 'pattern' && pattern.length === 0 ? 'Choose a pattern first.' : '');
+    const noBalls = state.pool.length === 0;
+    const playerCount = Number(
+        room.playerCount ?? Object.keys(room.players ?? {}).length,
+    );
+    const pattern = normalizePattern(room.pattern);
+    const canStartLobby =
+        status === "lobby" &&
+        playerCount > 0 &&
+        (mode !== "pattern" || pattern.length > 0) &&
+        !state.fatal &&
+        !state.closing;
+    dom.startGameBtn.disabled = !canStartLobby;
+    dom.startGameBtn.title =
+        playerCount === 0
+            ? "Wait for at least one player to join."
+            : mode === "pattern" && pattern.length === 0
+              ? "Choose a pattern first."
+              : "";
 
-  dom.drawBtn.disabled = !controls.manualDrawEnabled;
-  dom.drawBtn.title = drawMode === 'auto' ? 'Switch to Manual to draw one ball at a time.' : '';
+    dom.drawBtn.disabled = !controls.manualDrawEnabled;
+    dom.drawBtn.title =
+        drawMode === "auto"
+            ? "Switch to Manual to draw one ball at a time."
+            : "";
 
-  dom.startAutoBtn.hidden = drawMode !== 'auto';
-  dom.startAutoBtn.disabled = !controls.autoStartEnabled;
-  dom.startAutoLabel.textContent = autoRunning ? 'Auto drawing' : 'Start Auto Draw';
-  dom.startAutoBtn.title = autoRunning
-    ? 'Auto-draw is already running.'
-    : 'Call the first ball and start the countdown.';
-  if (autoRunning) {
-    dom.startAutoBtn.classList.add('is-running');
-  } else {
-    dom.startAutoBtn.classList.remove('is-running');
-  }
+    dom.startAutoBtn.hidden = drawMode !== "auto";
+    dom.startAutoBtn.disabled = !controls.autoStartEnabled;
+    dom.startAutoLabel.textContent = autoRunning
+        ? "Auto drawing"
+        : "Start Auto Draw";
+    dom.startAutoBtn.title = autoRunning
+        ? "Auto-draw is already running."
+        : "Call the first ball and start the countdown.";
+    if (autoRunning) {
+        dom.startAutoBtn.classList.add("is-running");
+    } else {
+        dom.startAutoBtn.classList.remove("is-running");
+    }
 
-  // Controls live in the left game panel (in-flow) after the layout swap.
-  dom.controlsCard?.classList.remove('is-sticky');
-  if (dom.restartGameBtn) {
-    dom.restartGameBtn.hidden = status === 'lobby';
-    dom.restartGameBtn.disabled = status === 'lobby' || state.fatal;
-  }
+    // Controls live in the left game panel (in-flow) after the layout swap.
+    dom.controlsCard?.classList.remove("is-sticky");
+    if (dom.restartGameBtn) {
+        dom.restartGameBtn.hidden = status === "lobby";
+        dom.restartGameBtn.disabled = status === "lobby" || state.fatal;
+    }
 
-  dom.pauseBtn.disabled = !controls.pauseEnabled;
-  dom.pauseBtnLabel.textContent = status === 'paused' ? 'Resume' : 'Pause';
+    dom.pauseBtn.disabled = !controls.pauseEnabled;
+    dom.pauseBtnLabel.textContent = status === "paused" ? "Resume" : "Pause";
 
-  dom.drawModeValue.textContent = drawMode === 'manual' ? 'Manual' : 'Auto';
-  dom.drawModeToggle.querySelectorAll('[data-draw-mode]').forEach((button) => {
-    const active = button.dataset.drawMode === drawMode;
-    button.classList.toggle('is-active', active);
-    button.setAttribute('aria-pressed', String(active));
-    button.disabled = status === 'finished' || state.fatal;
-  });
+    dom.drawModeValue.textContent = drawMode === "manual" ? "Manual" : "Auto";
+    dom.drawModeToggle
+        .querySelectorAll("[data-draw-mode]")
+        .forEach((button) => {
+            const active = button.dataset.drawMode === drawMode;
+            button.classList.toggle("is-active", active);
+            button.setAttribute("aria-pressed", String(active));
+            button.disabled = status === "finished" || state.fatal;
+        });
 
-  const serverInterval = clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC);
-  if (document.activeElement !== dom.intervalRange) {
-    dom.intervalRange.value = String(serverInterval);
-  }
-  dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
-  dom.intervalRange.disabled = status === 'finished' || state.fatal;
-  dom.intervalHint.textContent =
-    drawMode === 'auto'
-      ? 'The next ball drops when the timer ends.'
-      : 'Used when auto-draw is running. Manual mode has no timer.';
+    const serverInterval = clampIntervalSec(
+        room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
+    );
+    if (document.activeElement !== dom.intervalRange) {
+        dom.intervalRange.value = String(serverInterval);
+    }
+    dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
+    dom.intervalRange.disabled = status === "finished" || state.fatal;
+    dom.intervalHint.textContent =
+        drawMode === "auto"
+            ? "The next ball drops when the timer ends."
+            : "Used when auto-draw is running. Manual mode has no timer.";
 
-  if (status === 'lobby') {
-    dom.controlHint.textContent =
-      'Players can join while the room is in the lobby. Pick a mode, then start the game.';
-  } else if (status === 'paused') {
-    dom.controlHint.textContent =
-      drawMode === 'auto'
-        ? 'Everything is frozen. Resume to continue the auto-draw countdown.'
-        : 'Everything is frozen. Resume when the room is ready to draw again.';
-  } else if (status === 'roundOver') {
-    dom.controlHint.textContent = canStartNext
-      ? 'The winner is locked in. Start the next round when the room is ready.'
-      : 'Checking the winning claim…';
-  } else if (status === 'finished') {
-    dom.controlHint.textContent = 'Final scores are in. Start another game or close the room.';
-  } else if (noBalls) {
-    dom.controlHint.textContent = 'All 75 balls have been called.';
-  } else if (drawMode === 'manual') {
-    dom.controlHint.textContent =
-      'Manual draw: press Draw to call exactly one ball. No timer is running.';
-  } else if (autoRunning && typeof room.timer?.nextDrawAt === 'number') {
-    dom.controlHint.textContent = 'Auto-draw is live. Pause freezes the countdown.';
-  } else {
-    dom.controlHint.textContent =
-      'Press Start Auto Draw to call the first ball and begin the countdown.';
-  }
+    if (status === "lobby") {
+        dom.controlHint.textContent =
+            "Players can join while the room is in the lobby. Pick a mode, then start the game.";
+    } else if (status === "paused") {
+        dom.controlHint.textContent =
+            drawMode === "auto"
+                ? "Everything is frozen. Resume to continue the auto-draw countdown."
+                : "Everything is frozen. Resume when the room is ready to draw again.";
+    } else if (status === "roundOver") {
+        dom.controlHint.textContent = canStartNext
+            ? "The winner is locked in. Start the next round when the room is ready."
+            : "Checking the winning claim…";
+    } else if (status === "finished") {
+        dom.controlHint.textContent =
+            "Final scores are in. Start another game or close the room.";
+    } else if (noBalls) {
+        dom.controlHint.textContent = "All 75 balls have been called.";
+    } else if (drawMode === "manual") {
+        dom.controlHint.textContent =
+            "Manual draw: press Draw to call exactly one ball. No timer is running.";
+    } else if (autoRunning && typeof room.timer?.nextDrawAt === "number") {
+        dom.controlHint.textContent =
+            "Auto-draw is live. Pause freezes the countdown.";
+    } else {
+        dom.controlHint.textContent =
+            "Press Start Auto Draw to call the first ball and begin the countdown.";
+    }
 }
 
 function makeSummaryRows(roundWinners) {
-  const rows = getWinnersByRound(roundWinners);
-  return rows.map(({ roundName, winner }) => {
-    const row = document.createElement('div');
-    row.className = 'summary-row';
-    if (!winner?.name) row.classList.add('is-empty');
+    const rows = getWinnersByRound(roundWinners);
+    return rows.map(({ roundName, winner }) => {
+        const row = document.createElement("div");
+        row.className = "summary-row";
+        if (!winner?.name) row.classList.add("is-empty");
 
-    const label = document.createElement('span');
-    label.className = 'summary-round';
-    label.textContent = roundName;
+        const label = document.createElement("span");
+        label.className = "summary-round";
+        label.textContent = roundName;
 
-    const name = document.createElement('span');
-    name.className = 'summary-name';
-    name.textContent = winner?.name ?? '—';
+        const name = document.createElement("span");
+        name.className = "summary-name";
+        name.textContent = winner?.name ?? "—";
 
-    row.append(label, name);
-    return row;
-  });
+        row.append(label, name);
+        return row;
+    });
 }
 
 function hideOverlayExtras() {
-  dom.summaryList.replaceChildren();
-  dom.summaryList.hidden = true;
-  dom.overlayPatternPreview.hidden = true;
-  dom.overlayPatternGrid.replaceChildren();
-  dom.overlayAgainBtn.hidden = true;
-  dom.overlayNextBtn.hidden = true;
-  dom.overlayCloseBtn.hidden = true;
+    dom.summaryList.replaceChildren();
+    dom.summaryList.hidden = true;
+    dom.overlayPatternPreview.hidden = true;
+    dom.overlayPatternGrid.replaceChildren();
+    dom.overlayAgainBtn.hidden = true;
+    dom.overlayNextBtn.hidden = true;
+    dom.overlayCloseBtn.hidden = true;
 }
 
 function renderOverlay(room) {
-  const status = room.status;
-  const mode = normalizeMode(room.mode);
-  const singleRound = isSingleRoundMode(mode);
-  const meta = getRoundMeta(room.round);
-  const modeMeta = getModeMeta(mode);
-  const winner = room.roundWinners?.[room.round];
-  const nextMeta = !singleRound && Number(room.round) < 3
-    ? getRoundMeta(Number(room.round) + 1)
-    : null;
+    const status = room.status;
+    const mode = normalizeMode(room.mode);
+    const singleRound = isSingleRoundMode(mode);
+    const meta = getRoundMeta(room.round);
+    const modeMeta = getModeMeta(mode);
+    const winner = room.roundWinners?.[room.round];
+    const nextMeta =
+        !singleRound && Number(room.round) < 3
+            ? getRoundMeta(Number(room.round) + 1)
+            : null;
 
-  if (status === 'finished') {
-    dom.winnerOverlay.hidden = false;
+    if (status === "finished") {
+        dom.winnerOverlay.hidden = false;
+        hideOverlayExtras();
+        dom.overlayAgainBtn.hidden = false;
+        dom.overlayCloseBtn.hidden = false;
+
+        if (mode === "classic") {
+            dom.overlayEyebrow.textContent = "Final scores";
+            dom.overlayTitle.textContent = "That’s a wrap!";
+            dom.overlayMessage.textContent =
+                "Three rounds, one unforgettable night. Here’s who took each crown.";
+            dom.summaryList.replaceChildren(
+                ...makeSummaryRows(room.roundWinners),
+            );
+            dom.summaryList.hidden = false;
+        } else {
+            const finalWinner =
+                winner ?? Object.values(room.roundWinners ?? {})[0] ?? null;
+            dom.overlayEyebrow.textContent = `${modeMeta.shortName} winner`;
+            dom.overlayTitle.textContent = `${finalWinner?.name ?? "A player"} won ${modeMeta.name}!`;
+            dom.overlayMessage.textContent =
+                mode === "pattern"
+                    ? "One pattern, one winner. Here’s the pattern that did it."
+                    : "The first full-card BINGO ended the game.";
+            if (mode === "pattern") {
+                renderMiniPattern(dom.overlayPatternGrid, room.pattern);
+                dom.overlayPatternPreview.hidden = false;
+            }
+        }
+        return;
+    }
+
+    if (status === "roundOver") {
+        if (winner && !singleRound) {
+            dom.winnerOverlay.hidden = false;
+            hideOverlayExtras();
+            dom.overlayEyebrow.textContent = `${meta.name} winner`;
+            dom.overlayTitle.textContent = `${winner.name} got ${meta.name}!`;
+            dom.overlayMessage.textContent =
+                meta.round === 1
+                    ? "One line down, one round in the books. Cards and calls carry into DOUBLE."
+                    : "Two lines, one winner. BLACKOUT is next — every space on the card.";
+            dom.overlayNextBtn.hidden = !nextMeta;
+            if (nextMeta)
+                dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
+            return;
+        }
+
+        if (room.claim) {
+            dom.winnerOverlay.hidden = false;
+            hideOverlayExtras();
+            dom.overlayEyebrow.textContent = "Checking bingo";
+            dom.overlayTitle.textContent = `${room.claim.name} called BINGO…`;
+            dom.overlayMessage.textContent =
+                "Verifying every mark against the called numbers.";
+            return;
+        }
+    }
+
+    dom.winnerOverlay.hidden = true;
     hideOverlayExtras();
-    dom.overlayAgainBtn.hidden = false;
-    dom.overlayCloseBtn.hidden = false;
-
-    if (mode === 'classic') {
-      dom.overlayEyebrow.textContent = 'Final scores';
-      dom.overlayTitle.textContent = 'That’s a wrap!';
-      dom.overlayMessage.textContent =
-        'Three rounds, one unforgettable night. Here’s who took each crown.';
-      dom.summaryList.replaceChildren(...makeSummaryRows(room.roundWinners));
-      dom.summaryList.hidden = false;
-    } else {
-      const finalWinner =
-        winner ?? Object.values(room.roundWinners ?? {})[0] ?? null;
-      dom.overlayEyebrow.textContent = `${modeMeta.shortName} winner`;
-      dom.overlayTitle.textContent = `${finalWinner?.name ?? 'A player'} won ${modeMeta.name}!`;
-      dom.overlayMessage.textContent =
-        mode === 'pattern'
-          ? 'One pattern, one winner. Here’s the pattern that did it.'
-          : 'The first full-card BINGO ended the game.';
-      if (mode === 'pattern') {
-        renderMiniPattern(dom.overlayPatternGrid, room.pattern);
-        dom.overlayPatternPreview.hidden = false;
-      }
-    }
-    return;
-  }
-
-  if (status === 'roundOver') {
-    if (winner && !singleRound) {
-      dom.winnerOverlay.hidden = false;
-      hideOverlayExtras();
-      dom.overlayEyebrow.textContent = `${meta.name} winner`;
-      dom.overlayTitle.textContent = `${winner.name} got ${meta.name}!`;
-      dom.overlayMessage.textContent =
-        meta.round === 1
-          ? 'One line down, one round in the books. Cards and calls carry into DOUBLE.'
-          : 'Two lines, one winner. BLACKOUT is next — every space on the card.';
-      dom.overlayNextBtn.hidden = !nextMeta;
-      if (nextMeta) dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
-      return;
-    }
-
-    if (room.claim) {
-      dom.winnerOverlay.hidden = false;
-      hideOverlayExtras();
-      dom.overlayEyebrow.textContent = 'Checking bingo';
-      dom.overlayTitle.textContent = `${room.claim.name} called BINGO…`;
-      dom.overlayMessage.textContent = 'Verifying every mark against the called numbers.';
-      return;
-    }
-  }
-
-  dom.winnerOverlay.hidden = true;
-  hideOverlayExtras();
 }
 
 function updateElapsed() {
-  if (!dom.elapsedValue) return;
-  const room = state.room;
-  const text = room?.startedAt ? formatElapsed(getElapsedMs(room, serverNow())) : '0:00';
-  if (text === state.elapsedText) return;
-  state.elapsedText = text;
-  dom.elapsedValue.textContent = text;
+    if (!dom.elapsedValue) return;
+    const room = state.room;
+    const text = room?.startedAt
+        ? formatElapsed(getElapsedMs(room, serverNow()))
+        : "0:00";
+    if (text === state.elapsedText) return;
+    state.elapsedText = text;
+    dom.elapsedValue.textContent = text;
 }
 
 function updateCountdown() {
-  const room = state.room;
-  if (!room) return;
+    const room = state.room;
+    if (!room) return;
 
-  const drawMode = room.drawMode === 'manual' ? 'manual' : 'auto';
-  const autoRunning = drawMode === 'auto' && room.autoRunning === true;
+    const drawMode = room.drawMode === "manual" ? "manual" : "auto";
+    const autoRunning = drawMode === "auto" && room.autoRunning === true;
 
-  dom.countdownCard.classList.remove('is-live', 'is-paused');
-  dom.countdownCard.hidden = drawMode === 'manual';
-  if (drawMode === 'manual') return;
+    dom.countdownCard.classList.remove("is-live", "is-paused");
+    dom.countdownCard.hidden = drawMode === "manual";
+    if (drawMode === "manual") return;
 
-  const status = room.status;
+    const status = room.status;
 
-  if (status === 'playing') {
-    const nextDrawAt = Number(room.timer?.nextDrawAt);
-    if (autoRunning && Number.isFinite(nextDrawAt) && nextDrawAt > 0) {
-      const seconds = Math.max(0, Math.ceil((nextDrawAt - serverNow()) / 1000));
-      dom.countdownCaption.textContent = 'Next draw';
-      dom.countdownValue.textContent = seconds > 0 ? `${seconds}s` : 'Now';
-      dom.countdownCard.classList.add('is-live');
-    } else {
-      dom.countdownCaption.textContent = 'Auto draw';
-      dom.countdownValue.textContent = 'Ready';
+    if (status === "playing") {
+        const nextDrawAt = Number(room.timer?.nextDrawAt);
+        if (autoRunning && Number.isFinite(nextDrawAt) && nextDrawAt > 0) {
+            const seconds = Math.max(
+                0,
+                Math.ceil((nextDrawAt - serverNow()) / 1000),
+            );
+            dom.countdownCaption.textContent = "Next draw";
+            dom.countdownValue.textContent =
+                seconds > 0 ? `${seconds}s` : "Now";
+            dom.countdownCard.classList.add("is-live");
+        } else {
+            dom.countdownCaption.textContent = "Auto draw";
+            dom.countdownValue.textContent = "Ready";
+        }
+        return;
     }
-    return;
-  }
 
-  if (status === 'paused') {
-    const remaining = Number(room.timer?.pausedRemainingMs);
-    dom.countdownCaption.textContent = 'Paused';
-    dom.countdownValue.textContent =
-      autoRunning && Number.isFinite(remaining) && remaining > 0
-        ? `${Math.max(1, Math.ceil(remaining / 1000))}s`
-        : 'Frozen';
-    dom.countdownCard.classList.add('is-paused');
-    return;
-  }
+    if (status === "paused") {
+        const remaining = Number(room.timer?.pausedRemainingMs);
+        dom.countdownCaption.textContent = "Paused";
+        dom.countdownValue.textContent =
+            autoRunning && Number.isFinite(remaining) && remaining > 0
+                ? `${Math.max(1, Math.ceil(remaining / 1000))}s`
+                : "Frozen";
+        dom.countdownCard.classList.add("is-paused");
+        return;
+    }
 
-  if (status === 'roundOver') {
-    dom.countdownCaption.textContent = 'Round over';
-    dom.countdownValue.textContent = '★';
-    return;
-  }
+    if (status === "roundOver") {
+        dom.countdownCaption.textContent = "Round over";
+        dom.countdownValue.textContent = "★";
+        return;
+    }
 
-  if (status === 'finished') {
-    dom.countdownCaption.textContent = 'Game over';
-    dom.countdownValue.textContent = '—';
-    return;
-  }
+    if (status === "finished") {
+        dom.countdownCaption.textContent = "Game over";
+        dom.countdownValue.textContent = "—";
+        return;
+    }
 
-  dom.countdownCaption.textContent = 'Next draw';
-  dom.countdownValue.textContent = '—';
+    dom.countdownCaption.textContent = "Next draw";
+    dom.countdownValue.textContent = "—";
 }
 
 function scheduleAutoDraw() {
-  clearTimeout(state.autoTimer);
-  state.autoTimer = null;
-
-  const room = state.room;
-  if (!room || room.status !== 'playing' || state.closing || state.fatal) return;
-  if (room.drawMode !== 'auto' || room.autoRunning !== true) return;
-  if (room.claim) return;
-  if (state.pool.length === 0) return;
-
-  const nextDrawAt = Number(room.timer?.nextDrawAt);
-  if (!Number.isFinite(nextDrawAt) || nextDrawAt <= 0) return;
-
-  const delay = Math.max(0, nextDrawAt - serverNow());
-  state.autoTimer = setTimeout(() => {
+    clearTimeout(state.autoTimer);
     state.autoTimer = null;
-    void drawBall('auto');
-  }, delay);
+
+    const room = state.room;
+    if (!room || room.status !== "playing" || state.closing || state.fatal)
+        return;
+    if (room.drawMode !== "auto" || room.autoRunning !== true) return;
+    if (room.claim) return;
+    if (state.pool.length === 0) return;
+
+    const nextDrawAt = Number(room.timer?.nextDrawAt);
+    if (!Number.isFinite(nextDrawAt) || nextDrawAt <= 0) return;
+
+    const delay = Math.max(0, nextDrawAt - serverNow());
+    state.autoTimer = setTimeout(() => {
+        state.autoTimer = null;
+        void drawBall("auto");
+    }, delay);
 }
 
 function holdDrawLock() {
-  state.drawLockUntil = Date.now() + DRAW_LOCK_MS;
-  clearTimeout(state.drawLockTimer);
-  state.drawLockTimer = setTimeout(() => {
-    state.drawLockTimer = null;
-    state.drawLockUntil = 0;
-    if (state.room) renderControls(state.room);
-  }, DRAW_LOCK_MS);
+    state.drawLockUntil = Date.now() + DRAW_LOCK_MS;
+    clearTimeout(state.drawLockTimer);
+    state.drawLockTimer = setTimeout(() => {
+        state.drawLockTimer = null;
+        state.drawLockUntil = 0;
+        if (state.room) renderControls(state.room);
+    }, DRAW_LOCK_MS);
 }
 
-
 function ensureWinTracker() {
-  if (!state.winTracker || typeof state.winTracker !== 'object') {
-    state.winTracker = { primed: false, seen: new Set() };
-  }
-  return state.winTracker;
+    if (!state.winTracker || typeof state.winTracker !== "object") {
+        state.winTracker = { primed: false, seen: new Set() };
+    }
+    return state.winTracker;
 }
 
 function maybeAnnounceWin(room, { prime = false } = {}) {
-  const announcer = state.announcer;
-  if (!room) return;
-  const tracker = ensureWinTracker();
-  if (prime) {
-    // Prime from the current snapshot without speaking (no replay on reload/reconnect/first subscribe).
-    tracker.primed = false;
-    tracker.seen = new Set();
+    const announcer = state.announcer;
+    if (!room) return;
+    const tracker = ensureWinTracker();
+    if (prime) {
+        // Prime from the current snapshot without speaking (no replay on reload/reconnect/first subscribe).
+        tracker.primed = false;
+        tracker.seen = new Set();
+        const decisions = collectNewWinAnnouncements(room, tracker);
+        for (const d of decisions) {
+            logAnnouncerDecision("skipped", {
+                kind: "win",
+                reason: "initial-snapshot",
+                gameNumber: d.gameNumber,
+                round: d.round,
+                name: d.name || "",
+            });
+        }
+        return;
+    }
+    if (!tracker.primed) {
+        // Safety: never speak before we have primed from a snapshot.
+        maybeAnnounceWin(room, { prime: true });
+        return;
+    }
     const decisions = collectNewWinAnnouncements(room, tracker);
     for (const d of decisions) {
-      logAnnouncerDecision('skipped', { kind: 'win', reason: 'initial-snapshot', gameNumber: d.gameNumber, round: d.round, name: d.name || '' });
+        if (!d.announce) {
+            logAnnouncerDecision("skipped", {
+                kind: "win",
+                reason: d.reason || "missing-name",
+                gameNumber: d.gameNumber,
+                round: d.round,
+                name: d.name || "",
+            });
+            continue;
+        }
+        if (!announcer?.supported) {
+            logAnnouncerDecision("skipped", {
+                kind: "win",
+                reason: "unsupported",
+                gameNumber: d.gameNumber,
+                round: d.round,
+                name: d.name,
+            });
+            continue;
+        }
+        if (!announcer.getSettings().enabled) {
+            logAnnouncerDecision("skipped", {
+                kind: "win",
+                reason: "disabled",
+                gameNumber: d.gameNumber,
+                round: d.round,
+                name: d.name,
+            });
+            continue;
+        }
+        // Win phrase has priority over any in-flight ball call (announcer handles cancel/priority).
+        announcer.announceWin(d.name, {
+            gameNumber: d.gameNumber,
+            round: d.round,
+        });
     }
-    return;
-  }
-  if (!tracker.primed) {
-    // Safety: never speak before we have primed from a snapshot.
-    maybeAnnounceWin(room, { prime: true });
-    return;
-  }
-  const decisions = collectNewWinAnnouncements(room, tracker);
-  for (const d of decisions) {
-    if (!d.announce) {
-      logAnnouncerDecision('skipped', { kind: 'win', reason: d.reason || 'missing-name', gameNumber: d.gameNumber, round: d.round, name: d.name || '' });
-      continue;
-    }
-    if (!announcer?.supported) {
-      logAnnouncerDecision('skipped', { kind: 'win', reason: 'unsupported', gameNumber: d.gameNumber, round: d.round, name: d.name });
-      continue;
-    }
-    if (!announcer.getSettings().enabled) {
-      logAnnouncerDecision('skipped', { kind: 'win', reason: 'disabled', gameNumber: d.gameNumber, round: d.round, name: d.name });
-      continue;
-    }
-    // Win phrase has priority over any in-flight ball call (announcer handles cancel/priority).
-    announcer.announceWin(d.name, { gameNumber: d.gameNumber, round: d.round });
-  }
 }
 
 async function syncRoomAnnouncerSettings() {
-  if (!state.roomCode || !backend?.setRoomAnnouncer || !state.announcer) return;
-  try {
-    const settings = state.announcer.getSettings();
-    const stateNow = state.announcer.getState();
-    const selected = (stateNow.voices || []).find((v) => v.voiceURI === settings.voiceURI);
-    await backend.setRoomAnnouncer(state.roomCode, {
-      voiceURI: settings.voiceURI || '',
-      voiceName: selected?.name || '',
-      lang: selected?.lang || '',
-      rate: settings.rate,
-    });
-  } catch {
-    // Announcer sync is best-effort.
-  }
+    if (!state.roomCode || !backend?.setRoomAnnouncer || !state.announcer)
+        return;
+    try {
+        const settings = state.announcer.getSettings();
+        const stateNow = state.announcer.getState();
+        const selected = (stateNow.voices || []).find(
+            (v) => v.voiceURI === settings.voiceURI,
+        );
+        await backend.setRoomAnnouncer(state.roomCode, {
+            voiceURI: settings.voiceURI || "",
+            voiceName: selected?.name || "",
+            lang: selected?.lang || "",
+            rate: settings.rate,
+        });
+    } catch {
+        // Announcer sync is best-effort.
+    }
 }
 function announceDrawnBall(number) {
-  const announcer = state.announcer;
-  if (!announcer?.supported) return;
-  if (state.room?.status === 'paused') return;
+    const announcer = state.announcer;
+    if (!announcer?.supported) return;
+    if (state.room?.status === "paused") return;
 
-  const value = Number(number);
-  if (!Number.isInteger(value) || value < 1 || value > 75) return;
-  announcer.announceBall(numberToLetter(value), value);
+    const value = Number(number);
+    if (!Number.isInteger(value) || value < 1 || value > 75) return;
+    announcer.announceBall(numberToLetter(value), value);
 }
 
-async function drawBall(source = 'manual') {
-  if (state.drawInFlight || state.closing || state.fatal) return;
+async function drawBall(source = "manual") {
+    if (state.drawInFlight || state.closing || state.fatal) return;
 
-  const room = state.room;
-  if (!room || room.status !== 'playing') return;
+    const room = state.room;
+    if (!room || room.status !== "playing") return;
 
-  if (source !== 'auto' && Date.now() < state.drawLockUntil) return;
+    if (source !== "auto" && Date.now() < state.drawLockUntil) return;
 
-  if (state.pool.length === 0) {
-    if (source === 'manual') showToast('Every ball has already been called.', 'info');
+    if (state.pool.length === 0) {
+        if (source === "manual")
+            showToast("Every ball has already been called.", "info");
+        clearTimeout(state.autoTimer);
+        state.autoTimer = null;
+        return;
+    }
+
+    state.drawInFlight = true;
+    if (source !== "auto") holdDrawLock();
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
-    return;
-  }
+    renderControls(room);
 
-  state.drawInFlight = true;
-  if (source !== 'auto') holdDrawLock();
-  clearTimeout(state.autoTimer);
-  state.autoTimer = null;
-  renderControls(room);
+    try {
+        const chosen = state.pool[0] ?? null;
+        if (!chosen) return;
 
-  try {
-    const chosen = state.pool[0] ?? null;
-    if (!chosen) return;
+        const intervalSec = clampIntervalSec(
+            state.room?.timer?.intervalSec ??
+                room.timer?.intervalSec ??
+                DEFAULT_INTERVAL_SEC,
+        );
+        const result =
+            source === "auto-start"
+                ? await backend.startAutoDraw(
+                      state.roomCode,
+                      chosen,
+                      intervalSec,
+                  )
+                : await backend.drawBall(state.roomCode, chosen, intervalSec);
 
-    const intervalSec = clampIntervalSec(
-      state.room?.timer?.intervalSec ?? room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
-    );
-    const result =
-      source === 'auto-start'
-        ? await backend.startAutoDraw(state.roomCode, chosen, intervalSec)
-        : await backend.drawBall(state.roomCode, chosen, intervalSec);
-
-    if (result.ok) {
-      state.pool = state.pool.filter((number) => number !== chosen);
-      announceDrawnBall(chosen);
-      if (source === 'auto-start') {
-        showToast('Auto-draw started. Pause whenever you need a breather.', 'success');
-      }
-    } else {
-      if (result.error === 'drawn') {
-        state.pool = state.pool.filter((number) => number !== chosen);
-      }
-      if (source === 'manual' || source === 'auto-start') {
-        const latest = state.room;
-        if (latest?.status === 'playing' && !latest.claim) {
-          showToast('The ball couldn’t be drawn. Try again.', 'error');
+        if (result.ok) {
+            state.pool = state.pool.filter((number) => number !== chosen);
+            announceDrawnBall(chosen);
+            if (source === "auto-start") {
+                showToast(
+                    "Auto-draw started. Pause whenever you need a breather.",
+                    "success",
+                );
+            }
+        } else {
+            if (result.error === "drawn") {
+                state.pool = state.pool.filter((number) => number !== chosen);
+            }
+            if (source === "manual" || source === "auto-start") {
+                const latest = state.room;
+                if (latest?.status === "playing" && !latest.claim) {
+                    showToast(
+                        "The ball couldn’t be drawn. Try again.",
+                        "error",
+                    );
+                }
+            }
         }
-      }
+    } catch {
+        showToast(
+            "Could not draw a ball. Check the connection and try again.",
+            "error",
+        );
+    } finally {
+        state.drawInFlight = false;
+        renderControls(state.room ?? room);
+        scheduleAutoDraw();
     }
-  } catch {
-    showToast('Could not draw a ball. Check the connection and try again.', 'error');
-  } finally {
-    state.drawInFlight = false;
-    renderControls(state.room ?? room);
-    scheduleAutoDraw();
-  }
 }
 
 async function startGame() {
-  const room = state.room;
-  if (!room || room.status !== 'lobby' || state.closing) return;
+    const room = state.room;
+    if (!room || room.status !== "lobby" || state.closing) return;
 
-  const playerCount = Number(room.playerCount ?? Object.keys(room.players ?? {}).length);
-  if (playerCount <= 0) {
-    showToast('Wait for at least one player to join before starting.', 'error');
-    renderControls(room);
-    return;
-  }
-
-  const mode = normalizeMode(state.modeDraft);
-  const pattern = normalizePattern(state.patternDraft);
-  if (mode === 'pattern' && !isValidPattern(pattern)) {
-    showToast('Pick at least one pattern cell besides the free center first.', 'error');
-    return;
-  }
-
-  void requestFullscreenSafe();
-
-  try {
-    const result = await backend.startGame(state.roomCode, mode, pattern);
-
-    if (result.ok) {
-      state.handledClaimKey = null;
-      showToast(
-        room.drawMode === 'manual'
-          ? 'The room is live. Press Draw when you’re ready for the first ball.'
-          : 'The room is live. Press Start Auto Draw when you’re ready for the first ball.',
-        'success',
-      );
-    } else if (result.error === 'pattern') {
-      showToast('Pick at least one pattern cell besides the free center first.', 'error');
+    const playerCount = Number(
+        room.playerCount ?? Object.keys(room.players ?? {}).length,
+    );
+    if (playerCount <= 0) {
+        showToast(
+            "Wait for at least one player to join before starting.",
+            "error",
+        );
+        renderControls(room);
+        return;
     }
-  } catch {
-    showToast('Could not start the game. Check the connection and try again.', 'error');
-  }
+
+    const mode = normalizeMode(state.modeDraft);
+    const pattern = normalizePattern(state.patternDraft);
+    if (mode === "pattern" && !isValidPattern(pattern)) {
+        showToast(
+            "Pick at least one pattern cell besides the free center first.",
+            "error",
+        );
+        return;
+    }
+
+    void requestFullscreenSafe();
+
+    try {
+        const result = await backend.startGame(state.roomCode, mode, pattern);
+
+        if (result.ok) {
+            state.handledClaimKey = null;
+            showToast(
+                room.drawMode === "manual"
+                    ? "The room is live. Press Draw when you’re ready for the first ball."
+                    : "The room is live. Press Start Auto Draw when you’re ready for the first ball.",
+                "success",
+            );
+        } else if (result.error === "pattern") {
+            showToast(
+                "Pick at least one pattern cell besides the free center first.",
+                "error",
+            );
+        }
+    } catch {
+        showToast(
+            "Could not start the game. Check the connection and try again.",
+            "error",
+        );
+    }
 }
 
 async function startNextRound() {
-  const room = state.room;
-  if (!room || room.status !== 'roundOver' || Number(room.round) >= ROUNDS.length) return;
-  if (!room.roundWinners?.[room.round]) {
-    showToast('The winning card is still being checked.', 'info');
-    return;
-  }
-
-  const intervalSec = clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC);
-  const nextNumber = room.drawMode === 'auto' ? (state.pool[0] ?? null) : null;
-
-  try {
-    const result = await backend.startNextRound(state.roomCode, nextNumber, intervalSec);
-
-    if (result.ok) {
-      state.handledClaimKey = null;
-      if (nextNumber) {
-        state.pool = state.pool.filter((number) => number !== nextNumber);
-        announceDrawnBall(nextNumber);
-      }
-      const nextMeta = getRoundMeta(Number(result.round ?? room.round + 1));
-      showToast(`Round ${nextMeta.round} — ${nextMeta.name} is live.`, 'success');
+    const room = state.room;
+    if (
+        !room ||
+        room.status !== "roundOver" ||
+        Number(room.round) >= ROUNDS.length
+    )
+        return;
+    if (!room.roundWinners?.[room.round]) {
+        showToast("The winning card is still being checked.", "info");
+        return;
     }
-  } catch {
-    showToast('Could not start the next round. Check the connection and try again.', 'error');
-  }
+
+    const intervalSec = clampIntervalSec(
+        room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
+    );
+    const nextNumber =
+        room.drawMode === "auto" ? (state.pool[0] ?? null) : null;
+
+    try {
+        const result = await backend.startNextRound(
+            state.roomCode,
+            nextNumber,
+            intervalSec,
+        );
+
+        if (result.ok) {
+            state.handledClaimKey = null;
+            if (nextNumber) {
+                state.pool = state.pool.filter(
+                    (number) => number !== nextNumber,
+                );
+                announceDrawnBall(nextNumber);
+            }
+            const nextMeta = getRoundMeta(
+                Number(result.round ?? room.round + 1),
+            );
+            showToast(
+                `Round ${nextMeta.round} — ${nextMeta.name} is live.`,
+                "success",
+            );
+        }
+    } catch {
+        showToast(
+            "Could not start the next round. Check the connection and try again.",
+            "error",
+        );
+    }
 }
 
 async function startAnotherGame() {
-  const room = state.room;
-  if (
-    !room ||
-    room.status !== 'finished' ||
-    state.closing ||
-    state.fatal ||
-    state.startingAnotherGame
-  ) {
-    return;
-  }
-
-  state.startingAnotherGame = true;
-  dom.overlayAgainBtn.disabled = true;
-
-  try {
-    const result = await backend.restartGame(state.roomCode);
-    if (!result.ok) {
-      showToast('Could not start another game. Try again.', 'error');
-      return;
+    const room = state.room;
+    if (
+        !room ||
+        room.status !== "finished" ||
+        state.closing ||
+        state.fatal ||
+        state.startingAnotherGame
+    ) {
+        return;
     }
-    state.handledClaimKey = null;
-    showToast(
-      `Game ${result.gameNumber ?? Number(room.gameNumber ?? 1) + 1} is ready. Players keep their seats — start when everyone is set.`,
-      'success',
-    );
-  } catch {
-    showToast('Could not start another game. Check the connection and try again.', 'error');
-  } finally {
-    state.startingAnotherGame = false;
-    dom.overlayAgainBtn.disabled = false;
-  }
+
+    state.startingAnotherGame = true;
+    dom.overlayAgainBtn.disabled = true;
+
+    try {
+        const result = await backend.restartGame(state.roomCode);
+        if (!result.ok) {
+            showToast("Could not start another game. Try again.", "error");
+            return;
+        }
+        state.handledClaimKey = null;
+        showToast(
+            `Game ${result.gameNumber ?? Number(room.gameNumber ?? 1) + 1} is ready. Players keep their seats — start when everyone is set.`,
+            "success",
+        );
+    } catch {
+        showToast(
+            "Could not start another game. Check the connection and try again.",
+            "error",
+        );
+    } finally {
+        state.startingAnotherGame = false;
+        dom.overlayAgainBtn.disabled = false;
+    }
 }
 
 async function restartGame() {
-  const room = state.room;
-  if (!room || state.closing || state.fatal || state.startingAnotherGame) return;
+    const room = state.room;
+    if (!room || state.closing || state.fatal || state.startingAnotherGame)
+        return;
 
-  state.confirmModal?.open({
-    eyebrow: 'Restart game',
-    title: 'Start this room over?',
-    message:
-      'Everyone in the room gets a fresh card and the game returns to the lobby. The room code and game mode stay the same.',
-    confirmLabel: 'Restart game',
-    cancelLabel: 'Keep playing',
-    tone: 'danger',
-    onConfirm: async () => {
-      state.confirmModal?.close({ restored: false });
-      state.startingAnotherGame = true;
-      try {
-        const result = await backend.restartGame(state.roomCode);
-        if (!result.ok) {
-          showToast('Could not restart the game. Try again.', 'error');
-          return;
-        }
-        state.handledClaimKey = null;
-        showToast(`Game ${result.gameNumber ?? 1} is ready. Cards were refreshed.`, 'success');
-      } catch {
-        showToast('Could not restart the game. Check the connection and try again.', 'error');
-      } finally {
-        state.startingAnotherGame = false;
-      }
-    },
-  });
+    state.confirmModal?.open({
+        eyebrow: "Restart game",
+        title: "Start this room over?",
+        message:
+            "Everyone in the room gets a fresh card and the game returns to the lobby. The room code and game mode stay the same.",
+        confirmLabel: "Restart game",
+        cancelLabel: "Keep playing",
+        tone: "danger",
+        onConfirm: async () => {
+            state.confirmModal?.close({ restored: false });
+            state.startingAnotherGame = true;
+            try {
+                const result = await backend.restartGame(state.roomCode);
+                if (!result.ok) {
+                    showToast(
+                        "Could not restart the game. Try again.",
+                        "error",
+                    );
+                    return;
+                }
+                state.handledClaimKey = null;
+                showToast(
+                    `Game ${result.gameNumber ?? 1} is ready. Cards were refreshed.`,
+                    "success",
+                );
+            } catch {
+                showToast(
+                    "Could not restart the game. Check the connection and try again.",
+                    "error",
+                );
+            } finally {
+                state.startingAnotherGame = false;
+            }
+        },
+    });
 }
 
 async function setDrawMode(drawMode) {
-  const room = state.room;
-  if (!room || state.closing || state.fatal) return;
+    const room = state.room;
+    if (!room || state.closing || state.fatal) return;
 
-  const mode = drawMode === 'manual' ? 'manual' : 'auto';
-  if ((room.drawMode === 'manual' ? 'manual' : 'auto') === mode) return;
+    const mode = drawMode === "manual" ? "manual" : "auto";
+    if ((room.drawMode === "manual" ? "manual" : "auto") === mode) return;
 
-  try {
-    const result = await backend.setDrawMode(state.roomCode, mode);
-    if (!result.ok) {
-      showToast('Could not change the draw mode. Try again.', 'info');
-      return;
+    try {
+        const result = await backend.setDrawMode(state.roomCode, mode);
+        if (!result.ok) {
+            showToast("Could not change the draw mode. Try again.", "info");
+            return;
+        }
+        showToast(
+            mode === "manual"
+                ? "Manual draw on. Press Draw for one ball at a time."
+                : "Auto draw selected. Press Start Auto Draw when you’re ready.",
+            "success",
+        );
+    } catch {
+        showToast(
+            "Could not change the draw mode. Check the connection.",
+            "error",
+        );
     }
-    showToast(
-      mode === 'manual'
-        ? 'Manual draw on. Press Draw for one ball at a time.'
-        : 'Auto draw selected. Press Start Auto Draw when you’re ready.',
-      'success',
-    );
-  } catch {
-    showToast('Could not change the draw mode. Check the connection.', 'error');
-  }
 }
 
 async function togglePause() {
-  const room = state.room;
-  if (!room || (room.status !== 'playing' && room.status !== 'paused') || state.closing) return;
+    const room = state.room;
+    if (
+        !room ||
+        (room.status !== "playing" && room.status !== "paused") ||
+        state.closing
+    )
+        return;
 
-  const wasPlaying = room.status === 'playing';
-  if (wasPlaying) {
-    clearTimeout(state.autoTimer);
-    state.autoTimer = null;
-  }
-
-  try {
-    const result = await backend.setPaused(state.roomCode, wasPlaying);
-
-    if (!result.ok) {
-      showToast('The game changed before that could happen. Try again.', 'info');
+    const wasPlaying = room.status === "playing";
+    if (wasPlaying) {
+        clearTimeout(state.autoTimer);
+        state.autoTimer = null;
     }
-  } catch {
-    showToast('Could not update the pause state. Check the connection.', 'error');
-  } finally {
-    scheduleAutoDraw();
-  }
+
+    try {
+        const result = await backend.setPaused(state.roomCode, wasPlaying);
+
+        if (!result.ok) {
+            showToast(
+                "The game changed before that could happen. Try again.",
+                "info",
+            );
+        }
+    } catch {
+        showToast(
+            "Could not update the pause state. Check the connection.",
+            "error",
+        );
+    } finally {
+        scheduleAutoDraw();
+    }
 }
 
 async function updateIntervalSetting(value) {
-  const intervalSec = clampIntervalSec(value);
-  dom.intervalValue.textContent = `${intervalSec}s`;
-  dom.intervalRange.value = String(intervalSec);
+    const intervalSec = clampIntervalSec(value);
+    dom.intervalValue.textContent = `${intervalSec}s`;
+    dom.intervalRange.value = String(intervalSec);
 
-  const room = state.room;
-  if (!room || !state.roomCode || state.fatal) return;
-  if (clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC) === intervalSec) return;
+    const room = state.room;
+    if (!room || !state.roomCode || state.fatal) return;
+    if (
+        clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC) ===
+        intervalSec
+    )
+        return;
 
-  try {
-    await backend.setInterval(state.roomCode, intervalSec);
-  } catch {
-    showToast('Could not update the auto-draw interval.', 'error');
-  }
+    try {
+        await backend.setInterval(state.roomCode, intervalSec);
+    } catch {
+        showToast("Could not update the auto-draw interval.", "error");
+    }
 }
 
 async function copyJoinLink(btn) {
-  const joinUrl = btn?.dataset?.url || dom.copyJoinBtn.dataset.url || (state.roomCode ? buildJoinUrl(state.roomCode) : '');
-  if (!joinUrl) return;
+    const joinUrl =
+        btn?.dataset?.url ||
+        dom.copyJoinBtn.dataset.url ||
+        (state.roomCode ? buildJoinUrl(state.roomCode) : "");
+    if (!joinUrl) return;
 
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(joinUrl);
-    } else {
-      const helper = document.createElement('textarea');
-      helper.value = joinUrl;
-      helper.setAttribute('readonly', '');
-      helper.style.position = 'fixed';
-      helper.style.opacity = '0';
-      document.body.append(helper);
-      helper.select();
-      document.execCommand('copy');
-      helper.remove();
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(joinUrl);
+        } else {
+            const helper = document.createElement("textarea");
+            helper.value = joinUrl;
+            helper.setAttribute("readonly", "");
+            helper.style.position = "fixed";
+            helper.style.opacity = "0";
+            document.body.append(helper);
+            helper.select();
+            document.execCommand("copy");
+            helper.remove();
+        }
+        if (btn) {
+            const original = btn.textContent;
+            btn.textContent = "Copied!";
+            setTimeout(() => {
+                btn.textContent = original || "Copy";
+            }, 1400);
+        }
+        showToast("Join link copied.", "success");
+    } catch {
+        showToast(
+            "Could not copy automatically. Select the link above instead.",
+            "error",
+        );
     }
-    if (btn) {
-      const original = btn.textContent;
-      btn.textContent = 'Copied!';
-      setTimeout(() => { btn.textContent = original || 'Copy'; }, 1400);
-    }
-    showToast('Join link copied.', 'success');
-  } catch {
-    showToast('Could not copy automatically. Select the link above instead.', 'error');
-  }
 }
 
 function claimKey(claim) {
-  return getClaimKey(claim);
+    return getClaimKey(claim);
 }
 
 async function maybeHandleClaim(room) {
-  const claim = room?.claim;
-  if (!claim) {
-    state.handledClaimKey = null;
-    return;
-  }
-  if (room.roundWinners?.[room.round]) return;
-  if (state.validatingClaim) return;
+    const claim = room?.claim;
+    if (!claim) {
+        state.handledClaimKey = null;
+        return;
+    }
+    if (room.roundWinners?.[room.round]) return;
+    if (state.validatingClaim) return;
 
-  const key = claimKey(claim);
-  if (!key || state.handledClaimKey === key) return;
+    const key = claimKey(claim);
+    if (!key || state.handledClaimKey === key) return;
 
-  state.handledClaimKey = key;
-  state.validatingClaim = true;
+    state.handledClaimKey = key;
+    state.validatingClaim = true;
 
-  try {
-    await resolveClaim(key);
-  } catch {
-    state.handledClaimKey = null;
-    showToast('Could not verify that BINGO. The host will try again.', 'error');
-  } finally {
-    state.validatingClaim = false;
-  }
+    try {
+        await resolveClaim(key);
+    } catch {
+        state.handledClaimKey = null;
+        showToast(
+            "Could not verify that BINGO. The host will try again.",
+            "error",
+        );
+    } finally {
+        state.validatingClaim = false;
+    }
 }
 
 async function resolveClaim(key) {
-  const room = await backend.get(`rooms/${state.roomCode}`);
-  if (!room || state.closing) return;
+    const room = await backend.get(`rooms/${state.roomCode}`);
+    if (!room || state.closing) return;
 
-  const claim = room.claim;
-  if (!claim || claimKey(claim) !== key) return;
-  if (room.roundWinners?.[room.round]) return;
+    const claim = room.claim;
+    if (!claim || claimKey(claim) !== key) return;
+    if (room.roundWinners?.[room.round]) return;
 
-  if (room.status === 'paused') {
-    await backend.clearClaim(state.roomCode, key);
-    showToast('A BINGO arrived while the game was paused and was cleared.', 'info');
-    return;
-  }
-
-  if (Number(claim.round) !== Number(room.round)) {
-    await rejectClaim(room, 'That claim was for a different round.');
-    return;
-  }
-
-  if (room.status !== 'playing' && room.status !== 'roundOver') return;
-
-  const player = room.players?.[claim.playerId];
-  if (!player) {
-    await rejectClaim(room, 'That player is no longer in the room.');
-    return;
-  }
-
-  const validation = validateClaim({
-    card: player.card,
-    marks: player.marks,
-    drawn: room.drawn,
-    round: room.round,
-    mode: room.mode,
-    pattern: room.pattern,
-  });
-
-  if (!validation.valid) {
-    await rejectClaim(room, validation.reason || 'That BINGO was not valid.');
-    return;
-  }
-
-  const result = await backend.finalizeClaim(state.roomCode, key);
-
-  if (!result.ok) {
-    showToast('The claim changed before it could be finalised.', 'info');
-  } else {
-    const latest = await backend.get(`rooms/${state.roomCode}`);
-    if (latest) {
-      state.room = latest;
-      maybeAnnounceWin(latest);
+    if (room.status === "paused") {
+        await backend.clearClaim(state.roomCode, key);
+        showToast(
+            "A BINGO arrived while the game was paused and was cleared.",
+            "info",
+        );
+        return;
     }
-  }
+
+    if (Number(claim.round) !== Number(room.round)) {
+        await rejectClaim(room, "That claim was for a different round.");
+        return;
+    }
+
+    if (room.status !== "playing" && room.status !== "roundOver") return;
+
+    const player = room.players?.[claim.playerId];
+    if (!player) {
+        await rejectClaim(room, "That player is no longer in the room.");
+        return;
+    }
+
+    const validation = validateClaim({
+        card: player.card,
+        marks: player.marks,
+        drawn: room.drawn,
+        round: room.round,
+        mode: room.mode,
+        pattern: room.pattern,
+    });
+
+    if (!validation.valid) {
+        await rejectClaim(
+            room,
+            validation.reason || "That BINGO was not valid.",
+        );
+        return;
+    }
+
+    const result = await backend.finalizeClaim(state.roomCode, key);
+
+    if (!result.ok) {
+        showToast("The claim changed before it could be finalised.", "info");
+    } else {
+        const latest = await backend.get(`rooms/${state.roomCode}`);
+        if (latest) {
+            state.room = latest;
+            maybeAnnounceWin(latest);
+        }
+    }
 }
 
 async function rejectClaim(room, reason) {
-  const intervalSec = clampIntervalSec(room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC);
-  const wasPaused = room.status === 'paused';
+    const intervalSec = clampIntervalSec(
+        room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
+    );
+    const wasPaused = room.status === "paused";
 
-  if (wasPaused) {
-    await backend.clearClaim(state.roomCode, claimKey(room.claim));
-  } else {
-    await backend.rejectClaim(state.roomCode, claimKey(room.claim), intervalSec);
-  }
-  state.handledClaimKey = null;
-  showToast(`${reason} The round continues.`, 'error');
+    if (wasPaused) {
+        await backend.clearClaim(state.roomCode, claimKey(room.claim));
+    } else {
+        await backend.rejectClaim(
+            state.roomCode,
+            claimKey(room.claim),
+            intervalSec,
+        );
+    }
+    state.handledClaimKey = null;
+    showToast(`${reason} The round continues.`, "error");
 }
 
 async function handleKickPlayer(playerId, name) {
-  if (!state.roomCode || !playerId || state.kickingPlayerId) return;
-  if (!['paused', 'lobby'].includes(state.room?.status)) {
-    showToast('You can only kick players in the lobby or while paused.', 'info');
-    return;
-  }
-  const label = normalizeName(name) || 'this player';
-  const confirmed = await askConfirm({
-    title: 'Kick this player?',
-    message: `${label} will be removed from the room and their card will be cleared. They can rejoin only while the room is still open.`,
-    confirmLabel: 'Kick player',
-    cancelLabel: 'Keep player',
-    tone: 'danger',
-  });
-  if (!confirmed) return;
-
-  state.kickingPlayerId = playerId;
-  state.playerRenderKey = '';
-  renderPlayers(state.room ?? {});
-
-  try {
-    const result = await backend.removePlayer(state.roomCode, playerId);
-    if (result?.ok === false) {
-      showToast('Could not kick that player. Try again.', 'error');
-      return;
+    if (
+        !state.roomCode ||
+        !playerId ||
+        state.kickingPlayerId ||
+        state.kickingAllPlayers
+    )
+        return;
+    if (!["paused", "lobby"].includes(state.room?.status)) {
+        showToast(
+            "You can only kick players in the lobby or while paused.",
+            "info",
+        );
+        return;
     }
-    showToast(`${label} was removed.`, 'info');
-  } catch (error) {
-    console.error('[host] Could not kick player', error);
-    showToast('Could not kick that player. Try again.', 'error');
-  } finally {
-    state.kickingPlayerId = null;
-    state.playerRenderKey = '';
-    if (state.room) renderPlayers(state.room);
-  }
+    const label = normalizeName(name) || "this player";
+    const confirmed = await askConfirm({
+        title: "Kick this player?",
+        message: `${label} will be removed from the room and their card will be cleared. They can rejoin only while the room is still open.`,
+        confirmLabel: "Kick player",
+        cancelLabel: "Keep player",
+        tone: "danger",
+    });
+    if (!confirmed) return;
+
+    state.kickingPlayerId = playerId;
+    state.playerRenderKey = "";
+    renderPlayers(state.room ?? {});
+
+    try {
+        const result = await backend.removePlayer(state.roomCode, playerId);
+        if (result?.ok === false) {
+            showToast("Could not kick that player. Try again.", "error");
+            return;
+        }
+        showToast(`${label} was removed.`, "info");
+    } catch (error) {
+        console.error("[host] Could not kick player", error);
+        showToast("Could not kick that player. Try again.", "error");
+    } finally {
+        state.kickingPlayerId = null;
+        state.playerRenderKey = "";
+        if (state.room) renderPlayers(state.room);
+    }
+}
+
+async function handleKickAllPlayers() {
+    if (!state.roomCode || state.kickingAllPlayers || state.kickingPlayerId)
+        return;
+    if (!["paused", "lobby"].includes(state.room?.status)) {
+        showToast(
+            "You can only kick players in the lobby or while paused.",
+            "info",
+        );
+        return;
+    }
+
+    const players = Object.keys(state.room?.players ?? {});
+    const waitlist = Object.keys(state.room?.waitlist ?? {});
+    const ids = [...new Set([...players, ...waitlist])];
+    if (ids.length === 0) {
+        showToast("There are no players to kick.", "info");
+        return;
+    }
+
+    const total = ids.length;
+    const confirmed = await askConfirm({
+        title: "Kick All?",
+        message: `This will remove ${total} ${total === 1 ? "person" : "people"} (players and waitlist) from the room and clear their cards. They can rejoin only while the room is still open.`,
+        confirmLabel: "Kick everyone",
+        cancelLabel: "Keep players",
+        tone: "danger",
+    });
+    if (!confirmed) return;
+    if (!["paused", "lobby"].includes(state.room?.status)) {
+        showToast(
+            "You can only kick players in the lobby or while paused.",
+            "info",
+        );
+        return;
+    }
+
+    state.kickingAllPlayers = true;
+    state.playerRenderKey = "";
+    renderPlayers(state.room ?? {});
+
+    let failed = 0;
+    try {
+        const results = await Promise.allSettled(
+            ids.map((playerId) =>
+                backend.removePlayer(state.roomCode, playerId, "host"),
+            ),
+        );
+        failed = results.filter(
+            (r) => r.status === "rejected" || r.value?.ok === false,
+        ).length;
+    } catch (error) {
+        console.error("[host] Could not kick all players", error);
+        failed = total;
+    } finally {
+        state.kickingAllPlayers = false;
+        state.playerRenderKey = "";
+        const latest = await backend
+            .get(`rooms/${state.roomCode}`)
+            .catch(() => null);
+        if (latest) {
+            state.room = latest;
+            renderPlayers(latest);
+        } else if (state.room) {
+            renderPlayers(state.room);
+        }
+    }
+
+    if (failed === 0) {
+        showToast(
+            `${total} ${total === 1 ? "person was" : "people were"} removed.`,
+            "info",
+        );
+    } else if (failed < total) {
+        showToast(
+            `Removed ${total - failed} of ${total} people. Some could not be removed.`,
+            "error",
+        );
+    } else {
+        showToast("Could not kick players. Try again.", "error");
+    }
 }
 
 async function closeRoom() {
-  if (state.closing) return;
-  state.closing = true;
-  state.skipUnloadGuard = true;
-  stopTimers();
-  dom.winnerOverlay.hidden = true;
+    if (state.closing) return;
+    state.closing = true;
+    state.skipUnloadGuard = true;
+    stopTimers();
+    dom.winnerOverlay.hidden = true;
 
-  detachRoomListeners();
+    detachRoomListeners();
 
-  try {
-    await backend.closeRoom(state.roomCode, state.hostId);
-  } catch {
-    // Removing locally still lets the host leave cleanly; the server cleans up on disconnect.
-  }
+    try {
+        await backend.closeRoom(state.roomCode, state.hostId);
+    } catch {
+        // Removing locally still lets the host leave cleanly; the server cleans up on disconnect.
+    }
 
-  // Best-effort: remove the anonymous Firebase Auth user too (no-op on local).
-  try { await backend?.deleteSelfUser?.(); } catch {}
+    // Best-effort: remove the anonymous Firebase Auth user too (no-op on local).
+    try {
+        await backend?.deleteSelfUser?.();
+    } catch {}
 
-  window.location.replace('/');
+    window.location.replace("/");
 }
 
 function askConfirm(options) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    state.confirmModal?.open({
-      ...options,
-      onConfirm: () => {
-        state.confirmModal?.close({ restored: false });
-        finish(true);
-      },
-      onCancel: () => finish(false),
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+        state.confirmModal?.open({
+            ...options,
+            onConfirm: () => {
+                state.confirmModal?.close({ restored: false });
+                finish(true);
+            },
+            onCancel: () => finish(false),
+        });
     });
-  });
 }
 
 function requestCloseRoom() {
-  if (state.closing || !state.roomCode) return;
-  state.confirmModal?.open({
-    eyebrow: 'Close room',
-    title: 'Close this room for everyone?',
-    message:
-      'Players will be disconnected and the room code stops working immediately. This cannot be undone.',
-    confirmLabel: 'Close room',
-    cancelLabel: 'Keep playing',
-    tone: 'danger',
-    onConfirm: () => {
-      state.confirmModal?.close({ restored: false });
-      void closeRoom();
-    },
-  });
+    if (state.closing || !state.roomCode) return;
+    state.confirmModal?.open({
+        eyebrow: "Close room",
+        title: "Close this room for everyone?",
+        message:
+            "Players will be disconnected and the room code stops working immediately. This cannot be undone.",
+        confirmLabel: "Close room",
+        cancelLabel: "Keep playing",
+        tone: "danger",
+        onConfirm: () => {
+            state.confirmModal?.close({ restored: false });
+            void closeRoom();
+        },
+    });
 }
 
 function leaveHostPage() {
-  state.skipUnloadGuard = true;
-  stopTimers();
-  detachRoomListeners();
-  state.announcer?.destroy();
+    state.skipUnloadGuard = true;
+    stopTimers();
+    detachRoomListeners();
+    state.announcer?.destroy();
 }
 
 function confirmLeaveHost({ title, message, confirmLabel, onLeave, onCancel }) {
-  if (state.skipUnloadGuard || state.closing) return;
-  if (state.confirmModal?.isOpen()) return;
+    if (state.skipUnloadGuard || state.closing) return;
+    if (state.confirmModal?.isOpen()) return;
 
-  state.confirmModal?.open({
-    eyebrow: 'Leave host screen',
-    title,
-    message,
-    confirmLabel,
-    cancelLabel: 'Stay here',
-    tone: 'danger',
-    onConfirm: () => {
-      state.confirmModal?.close({ restored: false });
-      leaveHostPage();
-      onLeave();
-    },
-    onCancel,
-  });
+    state.confirmModal?.open({
+        eyebrow: "Leave host screen",
+        title,
+        message,
+        confirmLabel,
+        cancelLabel: "Stay here",
+        tone: "danger",
+        onConfirm: () => {
+            state.confirmModal?.close({ restored: false });
+            leaveHostPage();
+            onLeave();
+        },
+        onCancel,
+    });
 }
 
 function setupUnloadGuard() {
-  if (state.historyGuardActive) return;
-  state.historyGuardActive = true;
-  state.hostUrl = window.location.href;
+    if (state.historyGuardActive) return;
+    state.historyGuardActive = true;
+    state.hostUrl = window.location.href;
 
-  // The room survives a reload in the lobby or mid-game. Reloading only drops
-  // this host tab, and the backend keeps the room for HOST_GRACE_MS so a quick
-  // return can reclaim it.
-  window.addEventListener('beforeunload', (event) => {
-    if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
-    event.preventDefault();
-    event.returnValue = '';
-  });
-
-  document.addEventListener(
-    'keydown',
-    (event) => {
-      if (state.skipUnloadGuard || state.closing) return;
-      const key = event.key.toLowerCase();
-      const reload =
-        event.key === 'F5' ||
-        ((event.ctrlKey || event.metaKey) && key === 'r') ||
-        ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'r');
-      if (!reload) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      confirmLeaveHost({
-        title: 'Reload the host screen?',
-        message:
-          'The room stays open for 45 seconds while you reload. If you do not come back, players will be disconnected.',
-        confirmLabel: 'Reload page',
-        onLeave: () => window.location.reload(),
-      });
-    },
-    true,
-  );
-
-  window.addEventListener('popstate', () => {
-    if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
-
-    const hostUrl = state.hostUrl || window.location.href;
-
-    // A second Back while the dialog is already open would otherwise strand
-    // the page on the previous history entry. Re-arm the sentinel.
-    if (state.confirmModal?.isOpen()) {
-      history.pushState({ hostGuard: true }, '', hostUrl);
-      return;
-    }
-
-    // The Back press already moved history off the sentinel. Stay on that
-    // entry while the host decides; cancelling pushes the sentinel back.
-    const target = window.location.href;
-    confirmLeaveHost({
-      title: 'Leave the host screen?',
-      message:
-        'The room stays open for 45 seconds after you leave. If you do not return, players will be disconnected.',
-      confirmLabel: 'Leave page',
-      onLeave: () => {
-        if (target !== hostUrl) window.location.assign(target);
-        else history.back();
-      },
-      onCancel: () => history.pushState({ hostGuard: true }, '', hostUrl),
+    // The room survives a reload in the lobby or mid-game. Reloading only drops
+    // this host tab, and the backend keeps the room for HOST_GRACE_MS so a quick
+    // return can reclaim it.
+    window.addEventListener("beforeunload", (event) => {
+        if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
+        event.preventDefault();
+        event.returnValue = "";
     });
-  });
 
-  document.addEventListener('click', (event) => {
-    if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
-    const link = event.target.closest('a[href]');
-    if (!link) return;
-    if (link.hasAttribute('download') || link.target === '_blank') return;
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    document.addEventListener(
+        "keydown",
+        (event) => {
+            if (state.skipUnloadGuard || state.closing) return;
+            const key = event.key.toLowerCase();
+            const reload =
+                event.key === "F5" ||
+                ((event.ctrlKey || event.metaKey) && key === "r") ||
+                ((event.ctrlKey || event.metaKey) &&
+                    event.shiftKey &&
+                    key === "r");
+            if (!reload) return;
 
-    const target = new URL(link.href, window.location.href);
-    if (target.origin !== window.location.origin) return;
-    if (target.pathname === window.location.pathname && target.search === window.location.search) {
-      return;
-    }
+            event.preventDefault();
+            event.stopPropagation();
+            confirmLeaveHost({
+                title: "Reload the host screen?",
+                message:
+                    "The room stays open for 45 seconds while you reload. If you do not come back, players will be disconnected.",
+                confirmLabel: "Reload page",
+                onLeave: () => window.location.reload(),
+            });
+        },
+        true,
+    );
 
-    event.preventDefault();
-    confirmLeaveHost({
-      title: 'Leave the host screen?',
-      message:
-        'The room stays open for 45 seconds after you leave. If you do not return, players will be disconnected.',
-      confirmLabel: 'Leave page',
-      onLeave: () => {
-        window.location.href = target.href;
-      },
+    window.addEventListener("popstate", () => {
+        if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
+
+        const hostUrl = state.hostUrl || window.location.href;
+
+        // A second Back while the dialog is already open would otherwise strand
+        // the page on the previous history entry. Re-arm the sentinel.
+        if (state.confirmModal?.isOpen()) {
+            history.pushState({ hostGuard: true }, "", hostUrl);
+            return;
+        }
+
+        // The Back press already moved history off the sentinel. Stay on that
+        // entry while the host decides; cancelling pushes the sentinel back.
+        const target = window.location.href;
+        confirmLeaveHost({
+            title: "Leave the host screen?",
+            message:
+                "The room stays open for 45 seconds after you leave. If you do not return, players will be disconnected.",
+            confirmLabel: "Leave page",
+            onLeave: () => {
+                if (target !== hostUrl) window.location.assign(target);
+                else history.back();
+            },
+            onCancel: () => history.pushState({ hostGuard: true }, "", hostUrl),
+        });
     });
-  });
 
-  history.pushState({ hostGuard: true }, '', window.location.href);
+    document.addEventListener("click", (event) => {
+        if (state.skipUnloadGuard || state.closing || !state.roomCode) return;
+        const link = event.target.closest("a[href]");
+        if (!link) return;
+        if (link.hasAttribute("download") || link.target === "_blank") return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+            return;
+
+        const target = new URL(link.href, window.location.href);
+        if (target.origin !== window.location.origin) return;
+        if (
+            target.pathname === window.location.pathname &&
+            target.search === window.location.search
+        ) {
+            return;
+        }
+
+        event.preventDefault();
+        confirmLeaveHost({
+            title: "Leave the host screen?",
+            message:
+                "The room stays open for 45 seconds after you leave. If you do not return, players will be disconnected.",
+            confirmLabel: "Leave page",
+            onLeave: () => {
+                window.location.href = target.href;
+            },
+        });
+    });
+
+    history.pushState({ hostGuard: true }, "", window.location.href);
 }
 
 function handleShortcutKeydown(event) {
-  const room = state.room;
-  if (!room || state.confirmModal?.isOpen()) return;
+    const room = state.room;
+    if (!room || state.confirmModal?.isOpen()) return;
 
-  const isSpace =
-    event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar';
-  const action = shouldHandleShortcut(event, getControlAvailability(room));
-  if (!action) return;
+    const isSpace =
+        event.code === "Space" || event.key === " " || event.key === "Spacebar";
+    const action = shouldHandleShortcut(event, getControlAvailability(room));
+    if (!action) return;
 
-  if (isSpace) {
-    // Stop the page from scrolling and stop a focused button from also firing
-    // its native Space activation on top of the shortcut. Only do this when
-    // the shortcut actually applies, so overlay buttons still work normally.
-    event.preventDefault();
-  }
+    if (isSpace) {
+        // Stop the page from scrolling and stop a focused button from also firing
+        // its native Space activation on top of the shortcut. Only do this when
+        // the shortcut actually applies, so overlay buttons still work normally.
+        event.preventDefault();
+    }
 
-  state.announcer?.unlock();
-  if (action === 'draw') void drawBall('manual');
-  else if (action === 'auto-start') void drawBall('auto-start');
-  else if (action === 'pause') void togglePause();
+    state.announcer?.unlock();
+    if (action === "draw") void drawBall("manual");
+    else if (action === "auto-start") void drawBall("auto-start");
+    else if (action === "pause") void togglePause();
 }
 
 function bindEvents() {
-  dom.startGameBtn.addEventListener('click', () => {
-    state.announcer?.unlock();
-    void startGame();
-  });
-  dom.nextRoundBtn.addEventListener('click', () => {
-    state.announcer?.unlock();
-    void startNextRound();
-  });
-  dom.overlayNextBtn.addEventListener('click', () => {
-    state.announcer?.unlock();
-    void startNextRound();
-  });
-  dom.overlayAgainBtn.addEventListener('click', () => {
-    void startAnotherGame();
-  });
-  dom.drawBtn.addEventListener('click', () => {
-    state.announcer?.unlock();
-    void drawBall('manual');
-  });
-  dom.startAutoBtn.addEventListener('click', () => {
-    state.announcer?.unlock();
-    void drawBall('auto-start');
-  });
-  dom.drawModeToggle.querySelectorAll('[data-draw-mode]').forEach((button) => {
-    button.addEventListener('click', () => {
-      void setDrawMode(button.dataset.drawMode);
+    dom.startGameBtn.addEventListener("click", () => {
+        state.announcer?.unlock();
+        void startGame();
     });
-  });
-  dom.pauseBtn.addEventListener('click', () => {
-    void togglePause();
-  });
-  dom.intervalRange.addEventListener('input', () => {
-    dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
-  });
-  dom.intervalRange.addEventListener('change', () => {
-    void updateIntervalSetting(dom.intervalRange.value);
-  });
-  dom.copyJoinBtn.addEventListener('click', () => copyJoinLink(dom.copyJoinBtn));
-  dom.restartGameBtn?.addEventListener('click', () => {
-    void restartGame();
-  });
-  dom.closeRoomBtn.addEventListener('click', requestCloseRoom);
-  dom.overlayCloseBtn.addEventListener('click', requestCloseRoom);
+    dom.nextRoundBtn.addEventListener("click", () => {
+        state.announcer?.unlock();
+        void startNextRound();
+    });
+    dom.overlayNextBtn.addEventListener("click", () => {
+        state.announcer?.unlock();
+        void startNextRound();
+    });
+    dom.overlayAgainBtn.addEventListener("click", () => {
+        void startAnotherGame();
+    });
+    dom.drawBtn.addEventListener("click", () => {
+        state.announcer?.unlock();
+        void drawBall("manual");
+    });
+    dom.startAutoBtn.addEventListener("click", () => {
+        state.announcer?.unlock();
+        void drawBall("auto-start");
+    });
+    dom.drawModeToggle
+        .querySelectorAll("[data-draw-mode]")
+        .forEach((button) => {
+            button.addEventListener("click", () => {
+                void setDrawMode(button.dataset.drawMode);
+            });
+        });
+    dom.pauseBtn.addEventListener("click", () => {
+        void togglePause();
+    });
+    dom.intervalRange.addEventListener("input", () => {
+        dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
+    });
+    dom.intervalRange.addEventListener("change", () => {
+        void updateIntervalSetting(dom.intervalRange.value);
+    });
+    dom.copyJoinBtn.addEventListener("click", () =>
+        copyJoinLink(dom.copyJoinBtn),
+    );
+    dom.restartGameBtn?.addEventListener("click", () => {
+        void restartGame();
+    });
+    dom.closeRoomBtn.addEventListener("click", requestCloseRoom);
+    dom.overlayCloseBtn.addEventListener("click", requestCloseRoom);
 
-  const handlePlayerListClick = (event) => {
-    const button = event.target.closest('[data-kick-player]');
-    if (!button) return;
-    void handleKickPlayer(button.dataset.kickPlayer, button.dataset.kickName);
-  };
-  dom.playerList.addEventListener('click', handlePlayerListClick);
-  dom.lobbyPlayerList?.addEventListener('click', handlePlayerListClick);
-  document.addEventListener('keydown', handleShortcutKeydown);
+    const handlePlayerListClick = (event) => {
+        const button = event.target.closest("[data-kick-player]");
+        if (!button) return;
+        void handleKickPlayer(
+            button.dataset.kickPlayer,
+            button.dataset.kickName,
+        );
+    };
+    dom.playerList.addEventListener("click", handlePlayerListClick);
+    dom.lobbyPlayerList?.addEventListener("click", handlePlayerListClick);
+    dom.kickAllLobbyBtn?.addEventListener("click", () => {
+        void handleKickAllPlayers();
+    });
+    dom.kickAllGameBtn?.addEventListener("click", () => {
+        void handleKickAllPlayers();
+    });
+    document.addEventListener("keydown", handleShortcutKeydown);
 }
 
 async function init() {
-  state.hostId = getHostId();
-  state.countdownTimer = setInterval(() => {
-    updateCountdown();
-    updateElapsed();
-  }, 250);
-  setupBoard();
-  setupPatternEditor();
-  setupSettings();
-  setupAnnouncer();
-  updateLanWarning();
-  state.confirmModal = createConfirmModal({ id: 'host-confirm' });
-  state.fullscreenButton = setupFullscreenToggle();
-  setupUnloadGuard();
-  bindEvents();
+    state.hostId = getHostId();
+    state.countdownTimer = setInterval(() => {
+        updateCountdown();
+        updateElapsed();
+    }, 250);
+    setupBoard();
+    setupPatternEditor();
+    setupSettings();
+    setupAnnouncer();
+    updateLanWarning();
+    state.confirmModal = createConfirmModal({ id: "host-confirm" });
+    state.fullscreenButton = setupFullscreenToggle();
+    setupUnloadGuard();
+    bindEvents();
 
-  try {
-    backend = await getBackend();
-    await detectPublicOrigin();
-    const requestedCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
-    if (requestedCode.length === 5) {
-      const status = await openExistingRoom(requestedCode);
-      if (status === 'forbidden') {
-        showFatal('This browser is not the host for that room. Create a fresh room from the lobby.');
-        return;
-      }
-      if (status === 'ok') {
-        attachRoom(requestedCode);
-        return;
-      }
-      // The room expired or was closed while this tab was away; fall through
-      // to a fresh room instead of showing a dead-room error.
-    }
+    try {
+        backend = await getBackend();
+        await detectPublicOrigin();
+        const requestedCode = normalizeRoomCode(
+            new URLSearchParams(window.location.search).get("room"),
+        );
+        if (requestedCode.length === 5) {
+            const status = await openExistingRoom(requestedCode);
+            if (status === "forbidden") {
+                showFatal(
+                    "This browser is not the host for that room. Create a fresh room from the lobby.",
+                );
+                return;
+            }
+            if (status === "ok") {
+                attachRoom(requestedCode);
+                return;
+            }
+            // The room expired or was closed while this tab was away; fall through
+            // to a fresh room instead of showing a dead-room error.
+        }
 
-    const code = await createRoom();
-    attachRoom(code);
-  } catch (error) {
-    if (error?.message === ROOMS_FULL_MESSAGE) {
-      showFatal(ROOMS_FULL_MESSAGE);
-      return;
+        const code = await createRoom();
+        attachRoom(code);
+    } catch (error) {
+        if (error?.message === ROOMS_FULL_MESSAGE) {
+            showFatal(ROOMS_FULL_MESSAGE);
+            return;
+        }
+        showFatal(
+            "The room could not be opened. Check that `npm run dev` is running and reload.",
+        );
     }
-    showFatal('The room could not be opened. Check that `npm run dev` is running and reload.');
-  }
 }
 
 void init();
-
-
