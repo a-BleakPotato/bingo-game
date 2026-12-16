@@ -321,7 +321,18 @@ export function createLocalBackend() {
         const wasPlayer = Boolean(room.players?.[playerId]);
         const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
         if (!wasPlayer && !wasWaitlisted) return { ok: true, removed: false };
-        if (wasPlayer && room.claim?.playerId === playerId) return { ok: false, error: 'pending-claim' };
+        const windowOpen = Boolean(room.claimWindow && room.claimWindow.status !== 'closed');
+        if (
+            wasPlayer &&
+            (room.claim?.playerId === playerId ||
+                room.claimRequests?.[playerId] ||
+                (windowOpen && Number(room.claimWindow?.round) === Number(room.round) &&
+                    Object.values(room.roundWinners?.[room.round] ?? {}).some(
+                        (winner) => winner?.playerId === playerId,
+                    )))
+        ) {
+            return { ok: false, error: windowOpen ? 'accepted-winner' : 'pending-claim' };
+        }
         const patch = {};
         if (wasPlayer) {
           patch[`players/${playerId}`] = null;
@@ -353,6 +364,11 @@ export function createLocalBackend() {
     rejectClaim: (roomCode, key, intervalSec) =>
       request('rejectClaim', { roomCode, claimKey: key, intervalSec }),
     clearClaim: (roomCode, key) => request('clearClaim', { roomCode, claimKey: key }),
+    // The local server validates and accepts claims atomically, so these
+    // Firebase-only request operations are explicit no-ops here.
+    acceptClaimRequest: async () => ({ ok: true, noop: true }),
+    rejectClaimRequest: async () => ({ ok: true, noop: true }),
+    closeClaimWindow: (roomCode) => request('closeClaimWindow', { roomCode }),
     closeRoom: async (roomCode, hostId = null) => {
       try {
         return await request('closeRoom', { roomCode, hostId });

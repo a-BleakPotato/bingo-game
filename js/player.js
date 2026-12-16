@@ -19,6 +19,7 @@ import {
     getModeMeta,
     getRoundMeta,
     getRoundName,
+    getRoundWinners,
     getWinnersByRound,
     isSingleRoundMode,
     isValidPlayerName,
@@ -87,6 +88,7 @@ const dom = {
     boardSheetGrid: $("boardSheetGrid"),
     boardSheetFoot: $("boardSheetFoot"),
     roundLabel: $("roundLabel"),
+    drawCountdown: $("drawCountdown"),
     playerPatternPreview: $("playerPatternPreview"),
     playerPatternGrid: $("playerPatternGrid"),
     bingoCard: $("bingoCard"),
@@ -178,6 +180,8 @@ const state = {
     inactivityListenersBound: false,
     inactivityTick: null,
     restoredSession: false,
+
+    playerLastClaimNote: null,
 };
 
 function makeId() {
@@ -226,6 +230,12 @@ function removalMessage(reason) {
 
 function serverNow() {
     return Date.now() + state.serverOffset;
+}
+
+function winnerNames(winners) {
+    return (winners || [])
+        .map((winner) => winner?.name)
+        .filter(Boolean);
 }
 
 async function syncServerClock() {
@@ -1376,6 +1386,42 @@ function renderDrawHeader(room) {
         });
     }
 
+    const win = room?.claimWindow;
+    const windowOpen = Boolean(win && win.status !== "closed");
+    const windowActive =
+        windowOpen && Number(win.round) === Number(room.round);
+
+    // Draw countdown / claim-window timer.
+    const autoRunning = room.drawMode === "auto" && room.autoRunning === true;
+    const draws = room.timer?.nextDrawAt
+        ? Number(room.timer.nextDrawAt)
+        : null;
+
+    if (windowActive) {
+        dom.drawCountdown.hidden = false;
+        const closesAt = Number(win.closesAt);
+        const seconds = Number.isFinite(closesAt)
+            ? Math.max(0, Math.ceil((closesAt - serverNow()) / 1000))
+            : 0;
+        dom.drawCountdown.textContent = seconds > 0 ? `${seconds}s` : "Now";
+        dom.drawCountdown.classList.remove("is-expired");
+        if (seconds <= 0) dom.drawCountdown.classList.add("is-expired");
+    } else if (
+        autoRunning &&
+        Number.isFinite(draws) &&
+        draws > 0 &&
+        room.status === "playing"
+    ) {
+        dom.drawCountdown.hidden = false;
+        const seconds = Math.max(0, Math.ceil((draws - serverNow()) / 1000));
+        dom.drawCountdown.textContent =
+            seconds > 0 ? `${seconds}s` : "Now";
+        dom.drawCountdown.classList.remove("is-expired");
+        if (seconds <= 0) dom.drawCountdown.classList.add("is-expired");
+    } else {
+        dom.drawCountdown.hidden = true;
+    }
+
     const waiting = !hasBall;
     dom.drawWaiting.hidden = !waiting;
     if (waiting) {
@@ -1385,12 +1431,11 @@ function renderDrawHeader(room) {
                 : "Waiting for the first draw";
     }
 
-    // The compact draw header stays above pause and round-winner overlays, but
-    // the final game-over modal covers the whole screen.
     dom.playerDrawHeader.classList.toggle(
         "is-behind",
         room.status === "finished",
     );
+    dom.playerDrawHeader.classList.toggle("is-claim", windowActive);
 }
 
 function renderRoundLabel(room) {
@@ -1429,12 +1474,24 @@ function updateBingoButton(room, me) {
               })
             : { valid: false };
 
+    const win = room?.claimWindow;
+    const windowOpen = Boolean(win && win.status !== "closed");
+    const windowActive =
+        windowOpen && Number(win.round) === Number(room.round);
+
+    const alreadyWon = Boolean(
+        me &&
+        room.roundWinners?.[room.round] &&
+        room.roundWinners[room.round][me.playerId],
+    );
+
     const enabled = Boolean(
         playing &&
         me &&
         validation.valid &&
         !state.claiming &&
-        !state.freezeMode,
+        !state.freezeMode &&
+        !alreadyWon,
     );
     dom.bingoBtn.disabled = !enabled;
     dom.bingoDock.hidden = !state.joined || room.status === "finished";
@@ -1764,10 +1821,11 @@ function renderGame(room, me) {
 }
 
 function makeSummaryRows(roundWinners) {
-    return getWinnersByRound(roundWinners).map(({ roundName, winner }) => {
+    return getWinnersByRound(roundWinners).map(({ roundName, winners }) => {
         const row = document.createElement("div");
         row.className = "summary-row";
-        if (!winner?.name) row.classList.add("is-empty");
+        const names = winnerNames(winners);
+        if (names.length === 0) row.classList.add("is-empty");
 
         const label = document.createElement("span");
         label.className = "summary-round";
@@ -1775,7 +1833,7 @@ function makeSummaryRows(roundWinners) {
 
         const name = document.createElement("span");
         name.className = "summary-name";
-        name.textContent = winner?.name ?? "—";
+        name.textContent = names.join(", ") || "—";
 
         row.append(label, name);
         return row;
@@ -1823,12 +1881,71 @@ function showFreeze({
     updateLeaveButton();
 }
 
+function claimWindowNote(room) {
+    const win = room?.claimWindow;
+    if (!win || win.status === "closed") return null;
+    const closesAt = Number(win.closesAt);
+    const seconds = Number.isFinite(closesAt)
+        ? Math.max(0, Math.ceil((closesAt - serverNow()) / 1000))
+        : 0;
+    const me = room.players?.[state.playerId];
+    const alreadyWon = Boolean(
+        me && room.roundWinners?.[win.round]?.[me.playerId],
+    );
+    return {
+        seconds,
+        alreadyWon,
+        accepted: getRoundWinners(room.roundWinners, Number(win.round)).length,
+    };
+}
+
+function renderClaimWindow(room, note) {
+    const mode = normalizeMode(room.mode);
+    const modeMeta = getModeMeta(mode);
+    const meta = getRoundMeta(room.round);
+    const roundName = getRoundName(mode, room.round);
+    const alreadyWon = Boolean(
+        room.roundWinners?.[room.round]?.[state.playerId],
+    );
+
+    const winners = getRoundWinners(room.roundWinners, room.round);
+    const names = winnerNames(winners);
+
+    showFreeze({
+        mode: "claimWindow",
+        eyebrow: `${meta.name} claim window`,
+        icon: "🪟",
+        title: `${names.length} BINGO${names.length === 1 ? "" : "s"} accepted`,
+        message:
+            "Drawing is paused while players finish calling their winning cards.",
+        summary: room.roundWinners,
+        waiting: !alreadyWon,
+    });
+
+    dom.playerWaitingNote.hidden = false;
+    dom.playerWaitingNote.textContent = alreadyWon
+        ? `Your BINGO is on the board — the window closes in ${note.seconds}s.`
+        : `Your card is a winner — call BINGO before the ${note.seconds}s window closes.`;
+    state.playerLastClaimNote = note;
+}
+
 function renderFreeze(room) {
     const mode = normalizeMode(room.mode);
     const singleRound = isSingleRoundMode(mode);
     const modeMeta = getModeMeta(mode);
     const meta = getRoundMeta(room.round);
     const roundName = getRoundName(mode, room.round);
+
+    const claimWindow =
+        room.claimWindow &&
+        room.claimWindow.status !== "closed" &&
+        Number(room.claimWindow.round) === Number(room.round);
+    const note = claimWindow ? claimWindowNote(room) : null;
+
+    if (claimWindow && note !== null) {
+        renderClaimWindow(room, note);
+        return;
+    }
 
     if (room.status === "finished") {
         if (mode === "classic") {
@@ -1849,11 +1966,14 @@ function renderFreeze(room) {
             room.roundWinners?.[room.round] ??
             Object.values(room.roundWinners ?? {})[0] ??
             null;
+        const names = winnerNames(
+            getRoundWinners(room.roundWinners, room.round),
+        );
         showFreeze({
             mode: "finished",
             eyebrow: `${modeMeta.shortName} winner`,
             icon: "🏆",
-            title: `${finalWinner?.name ?? "A player"} won ${modeMeta.name}!`,
+            title: `${names.join(", ") ?? finalWinner?.name ?? "A player"} won ${modeMeta.name}!`,
             message:
                 mode === "pattern"
                     ? "One pattern, one winner. Here’s the pattern that did it."
@@ -1867,30 +1987,28 @@ function renderFreeze(room) {
     }
 
     if (room.status === "roundOver") {
-        const winner = room.roundWinners?.[room.round];
-        const claim = room.claim;
-        const winnerName =
-            winner?.name || (claim?.round === room.round ? claim?.name : "");
-        const title = winnerName ? `${winnerName} got ${roundName}!` : "BINGO!";
-        const bingoKey = `${room.roomCode || state.roomCode || ""}:${room.status}:${room.round}:${winner?.name || claim?.name || ""}:${winner?.calledAt || claim?.claimedAt || ""}`;
+        const winners = getRoundWinners(room.roundWinners, room.round);
+        const names = winnerNames(winners);
+        const title = names.length > 0 ? `${names.join(", ")} got ${roundName}!` : "BINGO!";
+        const bingoKey = `${room.roomCode || state.roomCode || ""}:${room.status}:${room.round}:${names.join(",")}`;
         if (state.lastAnnouncedBingoKey !== bingoKey) {
             state.lastAnnouncedBingoKey = bingoKey;
             // win speech handled by announceWinsFromRoom()
         }
         showFreeze({
             mode: "roundOver",
-            eyebrow: `${roundName} winner`,
+            eyebrow: `${roundName} winners`,
             icon: "🎉",
             title,
             message:
-                winnerName && !singleRound
+                names.length > 0 && !singleRound
                     ? meta.round === 1
                         ? "One line down. The host will start DOUBLE when the room is ready."
-                        : "Two lines, one winner. BLACKOUT is next."
-                    : winnerName
+                        : "Two lines, multiple winners. BLACKOUT is next."
+                    : names.length > 0
                       ? `${modeMeta.name} is complete. Waiting for the host…`
-                      : "The host is checking the winning card.",
-            waiting: Boolean(winnerName),
+                      : "The host is checking the winning cards.",
+            waiting: names.length > 0,
         });
         return;
     }
@@ -1984,6 +2102,26 @@ async function callBingo() {
                     "This room closed before your BINGO could be checked.",
                     "error",
                 );
+            } else if (claimResult.error === "already-won") {
+                showToast(
+                    "You already called a valid BINGO for this round.",
+                    "info",
+                );
+            } else if (claimResult.error === "late") {
+                showToast(
+                    "The claim window already closed. The round continues.",
+                    "error",
+                );
+            } else if (claimResult.error === "window-round") {
+                showToast(
+                    "That claim was for a different round.",
+                    "error",
+                );
+            } else if (claimResult.error === "paused") {
+                showToast(
+                    "BINGO claims are closed while the game is paused.",
+                    "error",
+                );
             } else {
                 showToast(
                     claimResult.error || "That BINGO was not valid.",
@@ -1993,7 +2131,9 @@ async function callBingo() {
             return;
         }
 
-        dom.playerLive.textContent = `${me.name} called BINGO. Waiting for the host to verify.`;
+        dom.playerLive.textContent = claimResult.claimWindow
+            ? `${me.name} called BINGO — the claim window is open!`
+            : `${me.name} called BINGO. Waiting for the host to verify.`;
     } catch {
         showToast(
             "Your BINGO didn’t send. Check the connection and try again.",
@@ -2055,10 +2195,11 @@ function handleChangeRoom() {
 }
 
 function isClaimHolder(room = state.room) {
+    const win = room?.claimWindow;
+    if (!win || win.status === "closed") return false;
     return Boolean(
-        room?.claim?.playerId &&
-        state.playerId &&
-        room.claim.playerId === state.playerId,
+        room?.roundWinners?.[win.round]?.[state.playerId] &&
+        room.roundWinners[win.round][state.playerId].playerId === state.playerId,
     );
 }
 

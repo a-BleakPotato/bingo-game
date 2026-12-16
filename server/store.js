@@ -20,6 +20,9 @@ import {
 } from '../js/limits.js';
 import { getClaimKey } from '../js/backend/claim-key.js';
 
+export const CLAIM_WINDOW_MS = 10_000;
+export const MIN_WINNERS_PER_ROUND = 3;
+
 function normalizePath(path) {
   if (path === null || path === undefined) return '';
   return String(path)
@@ -71,7 +74,113 @@ export function createStore({
   let data = {};
   const subscribers = new Set();
   const hostTokens = new Map();
-    const cleanupTimers = new Map();
+  const cleanupTimers = new Map();
+  const claimWindowTimers = new Map();
+
+
+  function activePlayerEntries(room) {
+    return Object.entries(room?.players ?? {}).filter(([, player]) => isPlainObject(player));
+  }
+
+  function roundWinnerMap(room, round = room?.round) {
+    const winners = room?.roundWinners?.[round];
+    return isPlainObject(winners) ? winners : {};
+  }
+
+  function roundWinnerEntries(room, round = room?.round) {
+    return Object.entries(roundWinnerMap(room, round)).filter(([, winner]) => isPlainObject(winner));
+  }
+
+  function acceptedWinnerCount(room, round = room?.round) {
+    return roundWinnerEntries(room, round).length;
+  }
+
+  function hasAcceptedWinner(room, playerId, round = room?.round) {
+    return Boolean(roundWinnerMap(room, round)?.[playerId]);
+  }
+
+  function requiredWinners(room) {
+    const active = activePlayerEntries(room).length;
+    if (active <= 0) return 1;
+    return Math.max(1, Math.min(MIN_WINNERS_PER_ROUND, active));
+  }
+
+  function claimWindowOpen(room) {
+    const win = room?.claimWindow;
+    if (!isPlainObject(win)) return false;
+    const closesAt = Number(win.closesAt);
+    return Number.isFinite(closesAt) && closesAt > now() && win.status !== 'closed';
+  }
+
+  function activeClaimWindow(room) {
+    return claimWindowOpen(room) ? room.claimWindow : null;
+  }
+
+  function claimWindowPending(room) {
+    const win = room?.claimWindow;
+    return isPlainObject(win) && win.status !== 'closed';
+  }
+
+  function isLateClaimant(room, playerId, round = room?.round) {
+    return Boolean(room?.roundLateClaims?.[round]?.[playerId]);
+  }
+
+  function normalizeWinner(playerId, player, round, claimedAt) {
+    return {
+      playerId,
+      name: normalizeName(player?.name) || 'Player',
+      round: Number(round),
+      claimedAt: Number(claimedAt) || now(),
+    };
+  }
+
+  function winnerSummary(room, round = room?.round) {
+    return roundWinnerEntries(room, round)
+      .map(([playerId, winner]) => normalizeWinner(playerId, winner, round, winner.claimedAt))
+      .sort((a, b) => (a.claimedAt - b.claimedAt) || a.name.localeCompare(b.name) || a.playerId.localeCompare(b.playerId));
+  }
+
+  /**
+   * Players who already had a winning card when the window closed but did not
+   * call it forfeit that card. They can keep playing, but a claim submitted
+   * after the close is rejected instead of opening a second window for the
+   * same completed card.
+   */
+  function lateClaimUpdates(room, round, timestamp) {
+    const updates = {};
+    for (const [playerId, player] of activePlayerEntries(room)) {
+      if (hasAcceptedWinner(room, playerId, round)) continue;
+      const validation = validateClaim({
+        card: player.card,
+        marks: player.marks,
+        drawn: room.drawn,
+        round,
+        mode: room.mode,
+        pattern: room.pattern,
+      });
+      if (validation.valid) {
+        updates[`roundLateClaims/${round}/${playerId}`] = { at: timestamp };
+      }
+    }
+    return updates;
+  }
+
+  function clearClaimWindowTimer(roomCode) {
+    const timer = claimWindowTimers.get(roomCode);
+    if (timer) clearTimer(timer);
+    claimWindowTimers.delete(roomCode);
+  }
+
+  function scheduleClaimWindowClose(roomCode, closesAt) {
+    clearClaimWindowTimer(roomCode);
+    const delay = Math.max(0, Number(closesAt) - now());
+    const timer = setTimer(() => {
+      claimWindowTimers.delete(roomCode);
+      closeClaimWindow(roomCode);
+    }, delay);
+    if (typeof timer?.unref === 'function') timer.unref();
+    claimWindowTimers.set(roomCode, timer);
+  }
 
   function readRaw(path) {
     const parts = normalizePath(path).split('/').filter(Boolean);
@@ -159,6 +268,7 @@ export function createStore({
   function removeRoomAndIndex(roomCode) {
     hostTokens.delete(roomCode);
     clearCleanup(roomCode);
+    clearClaimWindowTimer(roomCode);
     const changed = [
       ...applySet(`rooms/${roomCode}`, null),
       ...applySet(`activeRooms/${roomCode}`, null),
@@ -198,6 +308,9 @@ export function createStore({
     }
     for (const code of [...cleanupTimers.keys()]) {
       if (!readRaw(`rooms/${code}`)) clearCleanup(code);
+    }
+    for (const code of [...claimWindowTimers.keys()]) {
+      if (!readRaw(`rooms/${code}`)) clearClaimWindowTimer(code);
     }
   }
 
@@ -424,6 +537,9 @@ export function createStore({
     if (wasPlayer && room.claim?.playerId === playerId) {
       return { ok: false, error: 'pending-claim' };
     }
+    if (wasPlayer && claimWindowPending(room) && hasAcceptedWinner(room, playerId)) {
+      return { ok: false, error: 'accepted-winner' };
+    }
 
     const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
     const updates = {};
@@ -482,9 +598,21 @@ export function createStore({
   function claimRound(roomCode, playerId, round) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
-    if (room.claim) return { ok: false, error: 'taken' };
-    if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
-    if (Number(room.round) !== Number(round)) return { ok: false, error: 'round' };
+    const roundNum = Number(room.round);
+    if (Number(round) !== roundNum) return { ok: false, error: 'round' };
+    const window = activeClaimWindow(room);
+    if (window && Number(window.round) !== roundNum) return { ok: false, error: 'window-round' };
+    if (
+      claimWindowPending(room) &&
+      !window &&
+      Number(room.claimWindow?.round) === roundNum
+    ) {
+      return { ok: false, error: 'late' };
+    }
+    if (room.status !== 'playing' && !window) return { ok: false, error: 'not-playing' };
+    if (room.status === 'paused') return { ok: false, error: 'paused' };
+    if (hasAcceptedWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
+    if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
 
     const player = room.players?.[playerId];
     if (!player) return { ok: false, error: 'player' };
@@ -495,7 +623,7 @@ export function createStore({
       card: player.card,
       marks: player.marks,
       drawn: room.drawn,
-      round: room.round,
+      round: roundNum,
       mode: room.mode,
       pattern: room.pattern,
     });
@@ -503,31 +631,41 @@ export function createStore({
       return { ok: false, error: validation.reason || 'invalid' };
     }
 
-    const claim = {
-      playerId,
-      name: normalizeName(player.name),
-      round: Number(room.round),
-      claimedAt: now(),
-      wasAutoRunning: room.autoRunning === true,
+    const claimedAt = now();
+    const winner = normalizeWinner(playerId, player, roundNum, claimedAt);
+    const existingWindow = window;
+    const opensAt = existingWindow?.openedAt ?? claimedAt;
+    const closesAt = existingWindow?.closesAt ?? (claimedAt + CLAIM_WINDOW_MS);
+    const wasAutoRunning = existingWindow
+      ? existingWindow.wasAutoRunning === true
+      : room.autoRunning === true;
+
+    const updates = {
+      autoRunning: false,
+      'timer/nextDrawAt': null,
+      'timer/pausedRemainingMs': 0,
+      claimWindow: {
+        round: roundNum,
+        openedAt: opensAt,
+        closesAt,
+        status: 'open',
+        wasAutoRunning,
+      },
+      [`roundWinners/${roundNum}/${playerId}`]: winner,
+      // Legacy single-claim field is no longer authoritative; keep null.
+      claim: null,
     };
 
-    publish(
-      applyMerge(`rooms/${roomCode}`, {
-        claim,
-        status: 'roundOver',
-        autoRunning: false,
-        'timer/nextDrawAt': null,
-        'timer/pausedRemainingMs': 0,
-      }),
-    );
-
-    return { ok: true, claim };
+    publish(applyMerge(`rooms/${roomCode}`, updates));
+    if (!existingWindow) scheduleClaimWindowClose(roomCode, closesAt);
+    return { ok: true, winner, claimWindow: { round: roundNum, closesAt } };
   }
 
   function drawBall(roomCode, number, intervalSec) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
     if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+    if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
     if (room.claim) return { ok: false, error: 'claimed' };
     if (!Number.isInteger(number) || number < 1 || number > 75) {
       return { ok: false, error: 'number' };
@@ -547,6 +685,7 @@ export function createStore({
         drawn: nextDrawn,
         current: { letter: numberLetter(number), number },
         autoRunning,
+        ...(room.startedAt == null ? { startedAt: timestamp } : {}),
         'timer/intervalSec': seconds,
         'timer/lastDrawAt': timestamp,
         'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
@@ -561,6 +700,7 @@ export function createStore({
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
     if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
+    if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
     if (room.drawMode !== 'auto') return { ok: false, error: 'not-auto' };
     if (room.claim) return { ok: false, error: 'claimed' };
     if (!Number.isInteger(number) || number < 1 || number > 75) {
@@ -580,6 +720,7 @@ export function createStore({
         drawn: nextDrawn,
         current: { letter: numberLetter(number), number },
         autoRunning,
+        ...(room.startedAt == null ? { startedAt: timestamp } : {}),
         'timer/intervalSec': seconds,
         'timer/lastDrawAt': timestamp,
         'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
@@ -619,6 +760,7 @@ export function createStore({
       return { ok: false, error: 'pattern' };
     }
 
+    clearClaimWindowTimer(roomCode);
     publish(
       applyMerge(`rooms/${roomCode}`, {
         status: 'playing',
@@ -626,8 +768,11 @@ export function createStore({
         mode: normalizedMode,
         pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
         claim: null,
+        claimWindow: null,
+        roundWinners: {},
+        roundLateClaims: {},
         autoRunning: false,
-        startedAt: now(),
+        startedAt: null,
         pausedAt: null,
         pausedTotalMs: 0,
         finishedAt: null,
@@ -645,6 +790,7 @@ export function createStore({
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
 
+    clearClaimWindowTimer(roomCode);
     const nextGameNumber = Number(room.gameNumber ?? 1) + 1;
     const updates = {
       gameNumber: nextGameNumber,
@@ -653,7 +799,9 @@ export function createStore({
       drawn: [],
       current: null,
       claim: null,
-      roundWinners: null,
+      claimWindow: null,
+      roundWinners: {},
+      roundLateClaims: {},
       removedPlayers: null,
       autoRunning: false,
       startedAt: null,
@@ -700,22 +848,28 @@ export function createStore({
     if (room.status !== 'roundOver' || Number(room.round) >= ROUNDS.length) {
       return { ok: false, error: 'not-ready' };
     }
-    if (!room.roundWinners?.[room.round]) return { ok: false, error: 'winner' };
+    if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
+    if (acceptedWinnerCount(room, room.round) < requiredWinners(room)) {
+      return { ok: false, error: 'winner' };
+    }
 
+    clearClaimWindowTimer(roomCode);
     const seconds = clampIntervalSec(intervalSec ?? room.timer?.intervalSec);
     const drawn = Array.isArray(room.drawn) ? room.drawn : [];
     const nextRound = Number(room.round) + 1;
     const isAuto = room.drawMode === 'auto';
     let nextDrawn = drawn;
     let current = room.current ?? null;
+    let firstDrawAt = null;
 
     if (isAuto && Number.isInteger(number) && number >= 1 && number <= 75 && !drawn.includes(number)) {
       nextDrawn = [...drawn, number];
       current = { letter: numberLetter(number), number };
+      firstDrawAt = now();
     }
 
     const autoRunning = isAuto && nextDrawn.length < 75;
-    const timestamp = now();
+    const timestamp = firstDrawAt ?? now();
 
     publish(
       applyMerge(`rooms/${roomCode}`, {
@@ -724,7 +878,9 @@ export function createStore({
         round: nextRound,
         status: 'playing',
         claim: null,
+        claimWindow: null,
         autoRunning,
+        ...(room.startedAt == null && firstDrawAt ? { startedAt: firstDrawAt } : {}),
         'timer/intervalSec': seconds,
         'timer/lastDrawAt': nextDrawn.length > drawn.length ? timestamp : room.timer?.lastDrawAt ?? null,
         'timer/pausedRemainingMs': 0,
@@ -738,6 +894,7 @@ export function createStore({
   function setPaused(roomCode, paused) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
+    if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
 
     if (paused) {
       if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
@@ -825,88 +982,81 @@ export function createStore({
     return { ok: true, intervalSec: seconds };
   }
 
-  function finalizeClaim(roomCode, claimKey) {
+  function finalizeClaim(roomCode) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
-
-    const claim = room.claim;
-    if (!claim || getClaimKey(claim) !== claimKey) return { ok: false, error: 'claim' };
-
-    const round = Number(room.round);
-    if (room.roundWinners?.[round]) return { ok: false, error: 'already' };
-
-    const player = room.players?.[claim.playerId];
-    if (!player) return { ok: false, error: 'player' };
-
-    const validation = validateClaim({
-      card: player.card,
-      marks: player.marks,
-      drawn: room.drawn,
-      round,
-      mode: room.mode,
-      pattern: room.pattern,
-    });
-    if (!validation.valid) {
-      return { ok: false, error: validation.reason || 'invalid' };
-    }
-
-    const winner = {
-      playerId: claim.playerId,
-      name: normalizeName(player.name) || normalizeName(claim.name) || 'Player',
-      round,
-      claimedAt: claim.claimedAt,
-    };
-    const finished = isGameComplete({ mode: room.mode, round });
-
-    publish(
-      applyMerge(`rooms/${roomCode}`, {
-        [`roundWinners/${round}`]: winner,
-        status: finished ? 'finished' : 'roundOver',
-        autoRunning: false,
-        finishedAt: finished ? now() : null,
-        'timer/nextDrawAt': null,
-        'timer/pausedRemainingMs': 0,
-      }),
-    );
-
-    return { ok: true, winner };
+    // Legacy single-claim finalization is intentionally a no-op. Winners are
+    // accepted by claimRound/claimRequests and finalized by closeClaimWindow.
+    return { ok: true, noop: true };
   }
 
-  function rejectClaim(roomCode, claimKey, intervalSec) {
+  function rejectClaim(roomCode) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
-    if (!room.claim || getClaimKey(room.claim) !== claimKey) {
-      return { ok: false, error: 'claim' };
-    }
+    // Legacy single-claim rejection is intentionally a no-op. Invalid claims
+    // are rejected before they enter the accepted roundWinners map.
+    return { ok: true, noop: true };
+  }
 
-    const seconds = clampIntervalSec(intervalSec);
-    const autoRunning =
-      room.drawMode === 'auto' && room.claim.wasAutoRunning === true;
+  function clearClaim(roomCode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    // Legacy single-claim cleanup is intentionally a no-op.
+    return { ok: true, noop: true };
+  }
+
+  function closeClaimWindow(roomCode) {
+    const room = readRaw(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    const win = room.claimWindow;
+    if (!isPlainObject(win) || win.status === 'closed') {
+      return { ok: false, error: 'no-window' };
+    }
+    const round = Number(win.round ?? room.round);
+    const winners = winnerSummary(room, round);
+    const need = Math.min(requiredWinners(room), Math.max(1, activePlayerEntries(room).length));
+    const enough = winners.length >= need;
+    const allEligibleWon = winners.length >= activePlayerEntries(room).length;
+    const finished = enough && isGameComplete({ mode: room.mode, round });
     const timestamp = now();
-    publish(
-      applyMerge(`rooms/${roomCode}`, {
-        claim: null,
-        status: 'playing',
-        autoRunning,
-        'timer/intervalSec': seconds,
-        'timer/lastDrawAt': timestamp,
-        'timer/nextDrawAt': autoRunning ? timestamp + seconds * 1000 : null,
-        'timer/pausedRemainingMs': 0,
-      }),
-    );
+    clearClaimWindowTimer(roomCode);
 
-    return { ok: true };
-  }
+    const updates = {
+      claimWindow: null,
+      claim: null,
+      status: enough ? (finished ? 'finished' : 'roundOver') : 'playing',
+      autoRunning: false,
+      finishedAt: enough && finished ? timestamp : (room.finishedAt ?? null),
+      pausedAt: null,
+      'timer/nextDrawAt': null,
+      'timer/pausedRemainingMs': 0,
+      ...lateClaimUpdates(room, round, timestamp),
+    };
 
-  function clearClaim(roomCode, claimKey) {
-    const room = readRaw(`rooms/${roomCode}`);
-    if (!room) return { ok: false, error: 'missing' };
-    if (!room.claim || getClaimKey(room.claim) !== claimKey) {
-      return { ok: false, error: 'claim' };
+    if (!enough) {
+      const autoRunning = win.wasAutoRunning === true && room.drawMode === 'auto';
+      updates.autoRunning = autoRunning;
+      if (autoRunning) {
+        const seconds = clampIntervalSec(room.timer?.intervalSec);
+        updates['timer/lastDrawAt'] = timestamp;
+        updates['timer/nextDrawAt'] = timestamp + seconds * 1000;
+        updates['timer/pausedRemainingMs'] = 0;
+      }
+      // Keep roundWinners on the room so accepted winners remain visible.
+      if (allEligibleWon && !finished) {
+        updates.status = 'roundOver';
+        updates.autoRunning = false;
+      }
     }
 
-    publish(applyMerge(`rooms/${roomCode}`, { claim: null }));
-    return { ok: true };
+    publish(applyMerge(`rooms/${roomCode}`, updates));
+    return {
+      ok: true,
+      finalized: enough || (allEligibleWon && !finished),
+      winners,
+      required: need,
+      status: updates.status,
+    };
   }
 
   function registerHost(roomCode, token) {
@@ -1010,6 +1160,7 @@ export function createStore({
     finalizeClaim,
     rejectClaim,
     clearClaim,
+    closeClaimWindow,
     registerHost,
     heartbeatHost,
     unregisterHost,

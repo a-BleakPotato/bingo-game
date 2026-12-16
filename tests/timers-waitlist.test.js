@@ -239,8 +239,10 @@ test('restartGame resets the room atomically, re-cards players, and promotes the
       playerCount: MAX_PLAYERS - 1,
       drawn: [7, 14, 21],
       current: { letter: 'B', number: 7 },
-      claim: { playerId: 'p0', name: 'Player 0', round: 3, claimedAt: 1 },
-      roundWinners: { 3: { playerId: 'p0', name: 'Player 0', round: 3, claimedAt: 1 } },
+      claim: null,
+      claimWindow: null,
+      roundLateClaims: {},
+      roundWinners: { 3: { p0: { playerId: 'p0', name: 'Player 0', round: 3, claimedAt: 1 } } },
       startedAt: 10_000,
       pausedAt: 20_000,
       pausedTotalMs: 2_000,
@@ -262,7 +264,8 @@ test('restartGame resets the room atomically, re-cards players, and promotes the
   assert.deepEqual(store.read('rooms/REST1/drawn'), []);
   assert.equal(store.read('rooms/REST1/current'), null);
   assert.equal(store.read('rooms/REST1/claim'), null);
-  assert.equal(store.read('rooms/REST1/roundWinners'), null);
+  assert.equal(store.read('rooms/REST1/claimWindow'), null);
+  assert.deepEqual(store.read('rooms/REST1/roundWinners'), {});
   assert.equal(store.read('rooms/REST1/autoRunning'), false);
   assert.equal(store.read('rooms/REST1/startedAt'), null);
   assert.equal(store.read('rooms/REST1/pausedAt'), null);
@@ -292,7 +295,9 @@ test('the interval survives a round change and a host reconnect', () => {
       status: 'roundOver',
       round: 1,
       drawMode: 'auto',
-      roundWinners: { 1: { playerId: 'p1', name: 'Ana', round: 1, claimedAt: 900 } },
+      playerCount: 1,
+      roundWinners: { 1: { p1: { playerId: 'p1', name: 'Ana', round: 1, claimedAt: 900 } } },
+      players: { p1: { name: 'Ana', joinedAt: 1, card: [], marks: {} } },
     }),
   );
 

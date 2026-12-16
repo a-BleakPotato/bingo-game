@@ -304,6 +304,10 @@ export function createGameServer({
             sendResult(ws, id, store.clearClaim(message.roomCode, message.claimKey));
             break;
           }
+          case 'closeClaimWindow': {
+            sendResult(ws, id, store.closeClaimWindow(message.roomCode));
+            break;
+          }
           case 'closeRoom': {
             const result = store.closeRoom(message.roomCode, message.hostId);
             if (ws.hostRoom === message.roomCode) ws.hostRoom = null;

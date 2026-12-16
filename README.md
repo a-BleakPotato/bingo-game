@@ -87,8 +87,9 @@ The local backend never needs internet. Once `npm install` has run, `npm run dev
 7. When everyone is in, the host presses **Start game**. The mode locks as soon as the game starts.
 8. The host picks **Manual** or **Auto** draw in the Controls card. Manual draws exactly one ball per **Draw ball** press; Auto shows **Start Auto Draw**, which calls the first ball and then repeats every **5–10 seconds** with a live countdown. The host can change the interval, switch modes, pause, and resume at any time.
 9. Players tap called numbers on their cards. Tapping a number that has not been called shakes the cell and does nothing.
-10. When a player completes the winning pattern, their **BINGO** button unlocks. The first valid claim wins the round, and auto-draw stops.
-11. The local server validates every claim against the authoritative called-number list and the player's saved card/marks before the host locks in the winner.
+10. When a player completes the winning pattern, their **BINGO** button unlocks. The first valid claim opens a **10-second claim window**; auto-draw stops and drawing pauses. Other players with valid winning cards can also call BINGO during the window and are accepted as additional winners. Duplicate claims by the same player and late claims after the window closes are rejected.
+11. The local server validates every claim against the authoritative called-number list and the player's saved card/marks before accepting it into the claim window. Firebase mode runs the equivalent check inside its transactions.
+12. When the claim window closes: if at least 3 winners (or all eligible players, whichever is fewer) have accepted, the round finalizes and shows all winners leaderboard-style; otherwise play resumes and accepted winners are kept. The host can also close the window early from the host overlay.
 12. In Classic, the host starts the next round from the winner overlay. After the final round (or the single round in Normal/Blackout/Pattern), the host can **Start Another Game**, **Restart game**, or **Close Room**.
 
 ### Game modes
@@ -100,7 +101,7 @@ The local backend never needs internet. Once `npm install` has run, `npm run dev
 | **Blackout only** | 1 round | Every space on the card; the center is already free |
 | **Pattern** | 1 round | Every cell the host selected; the free center counts if it is part of the pattern |
 
-The mode picker stays visible on the host screen but is locked once the game starts. Normal, Blackout, and Pattern use the same shared `checkWin` rules as Classic and go straight to the final overlay after the first valid claim.
+The mode picker stays visible on the host screen but is locked once the game starts. Normal, Blackout, and Pattern use the same shared `checkWin` rules as Classic and open the 10-second claim window after the first valid claim, just like Classic.
 
 #### Classic rounds
 
@@ -304,7 +305,15 @@ createRoom(roomCode, hostId, initialState)
 joinRoom(roomCode, playerId, name, card) -> { ok } | { error }
 joinWaitlist(roomCode, playerId, name) -> { ok, position } | { error }
 leaveWaitlist(roomCode, playerId) -> { ok } | { error }
-claimRound(roomCode, playerId, round) -> { ok } | { error }
+claimRound(roomCode, playerId, round) -> { ok, winner?, claimWindow? } | { error }
+  // Accepts a valid BINGO into the 10s claim window. First valid claim opens
+  // the window; later unique claims are added. Duplicate/late/invalid claims
+  // are rejected with errors like 'already-won', 'late', 'invalid'.
+acceptClaimRequest(roomCode, playerId) -> { ok } | { error }  // Firebase only
+rejectClaimRequest(roomCode, playerId) -> { ok } | { error }  // Firebase only
+closeClaimWindow(roomCode) -> { ok, finalized?, winners?, required?, status? } | { error }
+  // Closes the open claim window, locks in accepted winners, and finalizes the
+  // round if enough winners accepted; otherwise play resumes.
 startAutoDraw(roomCode, number, intervalSec) -> { ok } | { error }
 setDrawMode(roomCode, drawMode) -> { ok } | { error }
 startGame(roomCode, mode, pattern) -> { ok } | { error }
@@ -312,14 +321,14 @@ startNextRound(roomCode, number, intervalSec) -> { ok } | { error }
 restartGame(roomCode) -> { ok, gameNumber } | { error }
 setPaused(roomCode, paused) -> { ok } | { error }
 setInterval(roomCode, intervalSec) -> { ok, intervalSec } | { error }
-finalizeClaim(roomCode, claimKey) -> { ok } | { error }
-rejectClaim(roomCode, claimKey, intervalSec) -> { ok } | { error }
-clearClaim(roomCode, claimKey) -> { ok } | { error }
+finalizeClaim(roomCode) -> { ok, noop: true }  // legacy no-op
+rejectClaim(roomCode) -> { ok, noop: true }    // legacy no-op
+clearClaim(roomCode) -> { ok, noop: true }     // legacy no-op
 closeRoom(roomCode, hostId?)        // local backend checks the host when supplied
 cleanupAbandonedRoom(roomCode)
 ```
 
-`subscribe()` fires immediately with the current value and again whenever anything at or below the path changes, matching Firebase's `onValue` behavior. `joinRoom`, `joinWaitlist`, `claimRound`, `startGame`, `startNextRound`, `restartGame`, `startAutoDraw`, `setDrawMode`, and finalize/reject are atomic on both backends: they run as one step, so simultaneous joins cannot exceed 50 players, simultaneous waitlist joins get stable positions, and simultaneous BINGO claims produce exactly one winner. `restartGame` re-cards every player, clears timers and elapsed fields, and promotes the waitlist in the same transaction/merge.
+`subscribe()` fires immediately with the current value and again whenever anything at or below the path changes, matching Firebase's `onValue` behavior. `joinRoom`, `joinWaitlist`, `claimRound`, `startGame`, `startNextRound`, `restartGame`, `startAutoDraw`, `setDrawMode`, and claim-window operations are atomic on both backends: they run as one step, so simultaneous joins cannot exceed 50 players, simultaneous waitlist joins get stable positions, and simultaneous BINGO claims can each be accepted into the same 10s claim window. `restartGame` re-cards every player, clears timers and elapsed fields, and promotes the waitlist in the same transaction/merge.
 
 `createRoom()` is the only way to create a room and is the single 5-room guard. On the local backend the stale sweep, code check, cap check, `activeRooms/{CODE}`, and `rooms/{CODE}` write all happen inside one WebSocket message handler, so nothing else can interleave. On Firebase it runs a transaction on `activeRooms` that aborts at 5 children, then writes `rooms/{CODE}`; if that second write fails, the reserved index entry is removed so no half-created room is left behind. `host.js` only regenerates a code for `code_taken`; `rooms_full` shows the shared message.
 
@@ -368,11 +377,17 @@ rooms/
       lastDrawAt: number | null // anchor for lastDrawAt + intervalSec
       nextDrawAt: number | null
       pausedRemainingMs: number
-    claim:
-      { playerId, name, round, claimedAt, wasAutoRunning } | null
+    claimWindow:
+      { round, openedAt, closesAt, status, wasAutoRunning } | null   // open during the 10s claim window
+    claimRequests/            // Firebase only; player-submitted claims awaiting host acceptance
+      {PLAYER_ID}: { playerId, name, round, requestedAt, wasAutoRunning }
     roundWinners/
-      {ROUND}: { playerId, name, round, claimedAt }
-    startedAt: number | null    // first round start; elapsed clock origin
+      {ROUND}/
+        {PLAYER_ID}: { playerId, name, round, claimedAt }   // per-round accepted winners map
+    roundLateClaims/          // cards that won before the window closed but were never called
+      {ROUND}/
+        {PLAYER_ID}: { at: number }
+    startedAt: number | null    // first actual ball draw; null until then
     pausedAt: number | null     // current pause start, if paused
     pausedTotalMs: number       // completed pause time before the current pause
     finishedAt: number | null   // final winner time; freezes elapsed
@@ -380,7 +395,7 @@ rooms/
     hostLastSeenAt: number        // host heartbeat; stale after 2 × HOST_GRACE_MS
 ```
 
-`waitlist/{PLAYER_ID}` is capped at `MAX_WAITLIST = 50`. Names must be unique across seated players and the waitlist. `restartGame` (used by both **Restart game** and **Start Another Game**) increments `gameNumber`, resets `round`, `drawn`, `current`, `claim`, `roundWinners`, timers, and elapsed fields, re-cards every seated player, and promotes waitlisted players in `joinedAt` order — all in one atomic write.
+`waitlist/{PLAYER_ID}` is capped at `MAX_WAITLIST = 50`. Names must be unique across seated players and the waitlist. `restartGame` (used by both **Restart game** and **Start Another Game**) increments `gameNumber`, resets `round`, `drawn`, `current`, `claim`, `claimWindow`, `claimRequests`, `roundWinners`, `roundLateClaims`, timers, and elapsed fields, re-cards every seated player, and promotes waitlisted players in `joinedAt` order — all in one atomic write.
 
 The local server is the authority for joins and claims. It imports the same pure `js/game-logic.js` functions as the browser — including the single shared `checkWin({ mode, round, pattern, card, marks })` — and recomputes a claim from the saved card, marks, drawn list, mode, and pattern before accepting it. Firebase mode runs the equivalent check inside its transactions. The host browser still owns the draw pool and the auto-draw clock; the backend stores `drawMode`, `autoRunning`, and the next-draw timestamp so every client sees the same state.
 
@@ -514,14 +529,14 @@ Only relevant for `npm run dev:firebase`:
 6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. The host can remove a player with the **Kick** button on their nameplate. Players can leave with the **Leave** button at the top of their screen; a tab closed without leaving may still remain until the host removes them.
 7. **Five active rooms.** Room creation is atomic, so simultaneous creates can never exceed five. Closing a room or letting it go stale frees the slot.
 8. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
-9. **Normal, Blackout, and Pattern modes are single-round games.** Their first valid claim finishes the game; there is no second round.
+9. **Normal, Blackout, and Pattern modes are single-round games.** Their first valid claim opens the claim window; once it closes, the game is finished. There is no second round.
 10. **A pattern needs at least one selected cell besides the free center.** The center counts as marked when it is included. Extra marks outside the pattern are allowed.
 11. **The game mode is chosen in the lobby and then locked.** Start Another Game keeps the same mode and pattern for the next game.
 12. **A standard 75-ball card uses five numbers from each 15-number column.** Each column leaves ten numbers unused on that card.
 13. **Room codes are five characters** from an unambiguous alphabet (no I, O, 0, or 1).
 14. **The draw interval is 5–10 seconds, default 8.** Both backends clamp every write, the host changes it in one-second steps, and `timer.intervalSec` anchors the next draw at `lastDrawAt + intervalSec`. Manual mode has no timer.
 15. **Host presence is enforced by both backends.** A dropped host, reload, tab close, or crash has 45 seconds to reconnect; only an explicit confirmed **Close Room** deletes immediately. Seated players also keep a fallback cleanup timer so an abandoned room is removed even if the server misses a notification; waitlisted players never keep a room alive.
-16. **A BINGO claim is final for the round.** Once validated, the round stops. Classic continues only when the host presses the next-round control; Normal, Blackout, and Pattern go straight to the final overlay.
+16. **A BINGO claim opens the claim window.** Once validated, drawing pauses and the window stays open for 10 seconds. Other valid claimants can join as winners. When the window closes, if enough winners accepted, the round finalizes and all winners are shown; otherwise play resumes and accepted winners are kept.
 17. **Restart game and Start Another Game reset cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update, the game number increments, elapsed timers reset, and waitlisted players fill any open seats. Players may join again while the room is back in the lobby.
 18. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
 19. **The network is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.

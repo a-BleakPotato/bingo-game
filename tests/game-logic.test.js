@@ -266,9 +266,11 @@ test('getRoundMeta falls back safely and getWinnersByRound normalizes keys', () 
   assert.equal(getRoundMeta('2').name, 'DOUBLE');
   assert.equal(getRoundMeta(99).name, 'LINE');
 
-  const winners = { 1: { name: 'Ana' }, '3': { name: 'Zed' } };
+  const winners = { 1: { 1: { playerId: '1', name: 'Ana' } }, '3': { 1: { playerId: '1', name: 'Zed' } } };
   const rows = getWinnersByRound(winners);
   assert.equal(rows.length, 3);
+  assert.equal(rows[0].winners[0].name, 'Ana');
+  assert.equal(rows[1].winners.length, 0);
   assert.equal(rows[0].winner.name, 'Ana');
   assert.equal(rows[1].winner, null);
   assert.equal(rows[2].winner.name, 'Zed');

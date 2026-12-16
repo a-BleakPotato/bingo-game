@@ -82,6 +82,32 @@
         "claim": {
           ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('playerId').val() === auth.uid) || (data.exists() && !newData.exists() && data.parent().child('hostId').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('playerId').val() === auth.uid))",
           ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round']) && newData.child('playerId').val() === auth.uid)"
+        },
+        "claimRequests": {
+          "$playerId": {
+            ".write": "auth != null && (($playerId === auth.uid && newData.exists()) || (data.exists() && !newData.exists() && (data.child('playerId').val() === auth.uid || data.parent().parent().child('hostId').val() === auth.uid)))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round', 'requestedAt']) && newData.child('playerId').val() === $playerId && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 12 && newData.child('round').isNumber() && newData.child('requestedAt').isNumber() && (!newData.hasChild('wasAutoRunning') || newData.child('wasAutoRunning').isBoolean()))"
+          }
+        },
+        "claimWindow": {
+          ".write": "auth != null && data.parent().child('hostId').val() === auth.uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['round', 'openedAt', 'closesAt', 'status']) && newData.child('round').isNumber() && newData.child('openedAt').isNumber() && newData.child('closesAt').isNumber() && newData.child('status').isString() && (!newData.hasChild('wasAutoRunning') || newData.child('wasAutoRunning').isBoolean()))"
+        },
+        "roundWinners": {
+          "$round": {
+            "$playerId": {
+              ".write": "auth != null && data.parent().parent().parent().child('hostId').val() === auth.uid",
+              ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round', 'claimedAt']) && newData.child('playerId').val() === $playerId && newData.child('name').isString() && newData.child('round').isNumber() && newData.child('claimedAt').isNumber())"
+            }
+          }
+        },
+        "roundLateClaims": {
+          "$round": {
+            "$playerId": {
+              ".write": "auth != null && data.parent().parent().parent().child('hostId').val() === auth.uid",
+              ".validate": "!newData.exists() || newData.child('at').isNumber()"
+            }
+          }
         }
       }
     }
