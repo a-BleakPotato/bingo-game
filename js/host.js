@@ -573,12 +573,15 @@ function setupAnnouncer() {
 
     announcer.onChange(render);
 
-    // Browsers may block speech until a user gesture; unlock opportunistically.
-    const unlockAnnouncer = () => announcer.unlock();
-    document.addEventListener("pointerdown", unlockAnnouncer, {
-        passive: true,
-    });
-    document.addEventListener("keydown", unlockAnnouncer);
+    // Browsers may block speech until a user gesture; unlock on the first
+    // explicit interaction only (not every pointerdown/keydown globally).
+    const unlockAnnouncer = () => {
+        announcer.unlock();
+        document.removeEventListener("pointerdown", unlockAnnouncer);
+        document.removeEventListener("keydown", unlockAnnouncer);
+    };
+    document.addEventListener("pointerdown", unlockAnnouncer, { passive: true, once: true });
+    document.addEventListener("keydown", unlockAnnouncer, { once: true });
 
     render(announcer.getState());
     // Push current host announcer config to room so players can match voice/rate.
@@ -621,14 +624,26 @@ async function persistModeDraft() {
     }
 }
 
-function showToast(message, tone = "info") {
+function showToast(message, tone = "info", opts = {}) {
+    const sticky = Boolean(opts.sticky);
+    const durationMs = Number(opts.durationMs ?? 3600);
     clearTimeout(state.toastTimer);
     dom.hostToast.textContent = message;
     dom.hostToast.dataset.tone = tone;
     dom.hostToast.classList.add("is-visible");
-    state.toastTimer = setTimeout(() => {
-        dom.hostToast.classList.remove("is-visible");
-    }, 3600);
+    if (!sticky) {
+        state.toastTimer = setTimeout(() => {
+            dom.hostToast.classList.remove("is-visible");
+        }, Math.max(0, durationMs));
+    } else {
+        state.toastTimer = null;
+    }
+}
+
+function hideToast() {
+    clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+    dom.hostToast?.classList.remove("is-visible");
 }
 
 function stopTimers() {
@@ -881,6 +896,7 @@ function handleRoomSnapshot(room) {
         maybeAnnounceWin(room);
     }
     render();
+    renderClaimWindowToast(room);
     scheduleAutoDraw();
     scheduleHostClaimClose(room);
     void maybeHandleClaimRequests(room);
@@ -1057,10 +1073,10 @@ function renderRound(room) {
         if (names.length > 0) {
             dom.roundDescription.textContent = singleRound
                 ? `${names.join(", ")} won ${modeMeta.name}.`
-                : `${names.join(", ")} called BINGO! Start the next round when you’re ready.`;
+                : `${names.join(", ")} called BINGO! Start the next round when you're ready.`;
         } else {
             dom.roundDescription.textContent =
-                "Checking the winning cards against the called numbers…";
+                "Checking the winning cards against the called numbers...";
         }
         return;
     }
@@ -1068,20 +1084,16 @@ function renderRound(room) {
     if (status === "finished") {
         const names = winnerNames(currentWinners(room));
         dom.roundKicker.textContent = "Final scores";
-        dom.roundName.textContent = "That’s a wrap";
+        dom.roundName.textContent = "That's a wrap";
         dom.roundDescription.textContent = singleRound
-            ? `${names.join(", ") || "A player"} won ${modeMeta.name}. Start another game when you’re ready.`
+            ? `${names.join(", ") || "A player"} won ${modeMeta.name}. Start another game when you're ready.`
             : "All three rounds are in the books. What a night.";
         return;
     }
 
-    dom.roundKicker.textContent = singleRound
-        ? "Single-round game"
-        : meta.kicker;
+    dom.roundKicker.textContent = singleRound ? "Single-round game" : meta.kicker;
     dom.roundName.textContent = roundName;
-    dom.roundDescription.textContent = singleRound
-        ? modeMeta.description
-        : meta.description;
+    dom.roundDescription.textContent = singleRound ? modeMeta.description : meta.description;
 }
 
 function renderPlayers(room) {
@@ -1100,19 +1112,20 @@ function renderPlayers(room) {
 
     dom.playerCountDisplay.textContent = String(count);
     if (dom.playerChipLabel) {
-        dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` · ${waitlist.length} waiting` : ""}`;
+        dom.playerChipLabel.textContent = `/ ${MAX_PLAYERS} players${waitlist.length ? ` ? ${waitlist.length} waiting` : ""}`;
     }
-    const summaryText = `Players ${count}/${MAX_PLAYERS}${waitlist.length ? ` · Waitlist ${waitlist.length}` : ""}`;
+    const summaryText = `Players ${count}/${MAX_PLAYERS}${waitlist.length ? ` ? Waitlist ${waitlist.length}` : ""}`;
     dom.playerTotal.textContent = summaryText;
     if (dom.waitlistCount)
         dom.waitlistCount.textContent = String(waitlist.length);
     if (dom.lobbyPlayerCount)
         dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
     if (dom.lobbyPlayerMeta)
-        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} · ${seatsOpen} seats open`;
+        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} ? ${seatsOpen} seats open`;
 
+    const status = room.status;
     const canKickAll =
-        (state.room?.status === "paused" || state.room?.status === "lobby") &&
+        (status === "paused" || status === "lobby") &&
         !state.kickingAllPlayers &&
         !state.kickingPlayerId &&
         (players.length > 0 || waitlist.length > 0);
@@ -1121,7 +1134,7 @@ function renderPlayers(room) {
         : "Kick All";
     const kickAllTitle = state.kickingAllPlayers
         ? "Removing all players"
-        : state.room?.status === "paused" || state.room?.status === "lobby"
+        : status === "paused" || status === "lobby"
           ? ""
           : "Pause the game to kick all players";
     for (const btn of [dom.kickAllLobbyBtn, dom.kickAllGameBtn]) {
@@ -1131,7 +1144,7 @@ function renderPlayers(room) {
         btn.title = kickAllTitle;
     }
 
-    const renderKey = `${state.room?.status ?? ""}|${state.kickingPlayerId ?? ""}|${state.kickingAllPlayers ? "1" : "0"}|${count}|${players.map(([id, player]) => `${id}:${player.name}`).join("|")}|${waitlist
+    const renderKey = `${status}|${state.kickingPlayerId ?? ""}|${state.kickingAllPlayers ? "1" : "0"}|${count}|${players.map(([id, player]) => `${id}:${player.name}`).join("|")}|${waitlist
         .map(([id, entry]) => `${id}:${entry.name}`)
         .join("|")}`;
     if (renderKey === state.playerRenderKey) return;
@@ -1164,9 +1177,7 @@ function renderPlayers(room) {
             kick.className = "player-kick";
             kick.dataset.kickPlayer = id;
             kick.dataset.kickName = normalizeName(player.name) || "Player";
-            const canKick =
-                state.room?.status === "paused" ||
-                state.room?.status === "lobby";
+            const canKick = status === "paused" || status === "lobby";
             kick.textContent =
                 state.kickingPlayerId === id ? "Kicking..." : "Kick";
             kick.disabled = state.kickingPlayerId === id || !canKick;
@@ -1212,8 +1223,7 @@ function renderPlayers(room) {
             kick.dataset.kickPlayer = id;
             kick.dataset.kickName = normalizeName(entry.name) || "Player";
             const canKick =
-                (state.room?.status === "paused" ||
-                    state.room?.status === "lobby") &&
+                (status === "paused" || status === "lobby") &&
                 !state.kickingAllPlayers;
             kick.textContent =
                 state.kickingPlayerId === id || state.kickingAllPlayers
@@ -1260,7 +1270,7 @@ function renderCurrentBall(room) {
         dom.currentBall.classList.add("is-empty");
         dom.currentBall.classList.remove("is-popping");
         dom.currentBall.removeAttribute("data-letter");
-        dom.currentLetter.textContent = "–";
+        dom.currentLetter.textContent = "?";
         dom.currentNumber.textContent = "--";
         dom.currentBallNote.textContent =
             room.status === "lobby"
@@ -1290,7 +1300,7 @@ function renderCurrentBall(room) {
             : room.status === "roundOver"
               ? "The round is in the books."
               : `${ballNumber} of 75 called.`;
-    dom.currentBallNote.textContent = `${formatBall(current.number)} · ${suffix}`;
+    dom.currentBallNote.textContent = `${formatBall(current.number)} ? ${suffix}`;
 }
 
 function renderHistory(room) {
@@ -1390,12 +1400,13 @@ function renderControls(room) {
         !state.fatal &&
         !state.closing;
     dom.startGameBtn.disabled = !canStartLobby;
-    dom.startGameBtn.title =
-        playerCount === 0
-            ? "Wait for at least one player to join."
-            : mode === "pattern" && pattern.length === 0
-              ? "Choose a pattern first."
-              : "";
+    dom.startGameBtn.title = status !== "lobby"
+        ? ""
+        : playerCount === 0
+          ? "Wait for at least one player to join."
+          : mode === "pattern" && pattern.length === 0
+            ? "Choose a pattern first."
+            : "";
 
     dom.drawBtn.disabled = !controls.manualDrawEnabled;
     dom.drawBtn.title =
@@ -1417,7 +1428,6 @@ function renderControls(room) {
         dom.startAutoBtn.classList.remove("is-running");
     }
 
-    // Controls live in the left game panel (in-flow) after the layout swap.
     dom.controlsCard?.classList.remove("is-sticky");
     if (dom.restartGameBtn) {
         dom.restartGameBtn.hidden = status === "lobby";
@@ -1452,9 +1462,9 @@ function renderControls(room) {
 
     if (claimWindowOpen(room)) {
         const count = currentWinners(room).length;
-        dom.controlHint.textContent = `Claim window open — ${count}/${requiredWinnerCount(room)} winners accepted. Drawing is paused until it closes.`;
+        dom.controlHint.textContent = `Claim window open ? ${count}/${requiredWinnerCount(room)} winners accepted. Drawing is paused until it closes.`;
     } else if (claimWindowPending(room)) {
-        dom.controlHint.textContent = "Closing the claim window…";
+        dom.controlHint.textContent = "Closing the claim window?";
     } else if (status === "lobby") {
         dom.controlHint.textContent =
             "Players can join while the room is in the lobby. Pick a mode, then start the game.";
@@ -1466,7 +1476,7 @@ function renderControls(room) {
     } else if (status === "roundOver") {
         dom.controlHint.textContent = canStartNext
             ? "The winners are locked in. Start the next round when the room is ready."
-            : "Closing the claim window…";
+            : "Closing the claim window?";
     } else if (status === "finished") {
         dom.controlHint.textContent =
             "Final scores are in. Start another game or close the room.";
@@ -1498,29 +1508,21 @@ function makeSummaryRows(roundWinners) {
 
         const name = document.createElement("span");
         name.className = "summary-name";
-        name.textContent = names.join(", ") || "—";
+        name.textContent = names.join(", ") || "?";
 
         row.append(label, name);
         return row;
     });
 }
 
-function renderClaimWinnerList(winners) {
-    dom.claimWinnerList.replaceChildren();
-    for (const winner of winners) {
-        const chip = document.createElement("span");
-        chip.className = "claim-winner-chip";
-        chip.textContent = winner?.name || "Player";
-        dom.claimWinnerList.append(chip);
-    }
-}
-
 function hideOverlayExtras() {
     dom.summaryList.replaceChildren();
     dom.summaryList.hidden = true;
     dom.claimWindowNote.hidden = true;
-    dom.claimWinnerList.hidden = true;
-    dom.claimWinnerList.replaceChildren();
+    if (dom.claimWinnerList) {
+        dom.claimWinnerList.hidden = true;
+        dom.claimWinnerList.replaceChildren();
+    }
     dom.overlayPatternPreview.hidden = true;
     dom.overlayPatternGrid.replaceChildren();
     dom.overlayAgainBtn.hidden = true;
@@ -1543,22 +1545,18 @@ function renderOverlay(room) {
 
     if (claimWindowOpen(room)) {
         const closesAt = Number(room.claimWindow?.closesAt);
-        const seconds = Math.max(
-            0,
-            Math.ceil((closesAt - serverNow()) / 1000),
-        );
+        const seconds = Math.max(0, Math.ceil((closesAt - serverNow()) / 1000));
         dom.winnerOverlay.hidden = false;
         hideOverlayExtras();
         dom.overlayEyebrow.textContent = `${meta.name} claim window`;
-        dom.overlayTitle.textContent = `${names.length} BINGO${names.length === 1 ? "" : "s"} accepted`;
+        dom.overlayTitle.textContent = names.length > 0
+            ? `BINGO called! ${seconds}s to claim`
+            : "BINGO claim window";
         dom.overlayMessage.textContent =
-            "Drawing is paused. Other players can still call a valid BINGO.";
+            "Drawing is paused. Other eligible players can still call BINGO.";
         dom.claimWindowNote.hidden = false;
-        dom.claimWindowNote.textContent = `Window closes in ${seconds}s · ${names.length}/${requiredWinnerCount(room)} winners`;
-        if (names.length > 0) {
-            dom.claimWinnerList.hidden = false;
-            renderClaimWinnerList(winners);
-        }
+        // Toast carries the countdown; the overlay intentionally has no winner list.
+        dom.claimWindowNote.textContent = `Window closes in ${seconds}s`;
         return;
     }
 
@@ -1566,7 +1564,7 @@ function renderOverlay(room) {
         dom.winnerOverlay.hidden = false;
         hideOverlayExtras();
         dom.overlayEyebrow.textContent = "Closing claim window";
-        dom.overlayTitle.textContent = "Wrapping up the winners…";
+        dom.overlayTitle.textContent = "Wrapping up the winners?";
         dom.overlayMessage.textContent =
             "The last accepted BINGOs are being locked into the scoreboard.";
         return;
@@ -1580,27 +1578,27 @@ function renderOverlay(room) {
 
         if (mode === "classic") {
             dom.overlayEyebrow.textContent = "Final scores";
-            dom.overlayTitle.textContent = "That’s a wrap!";
+            dom.overlayTitle.textContent = "That?s a wrap!";
             dom.overlayMessage.textContent =
-                "Three rounds, one unforgettable night. Here’s who took each crown.";
-            dom.summaryList.replaceChildren(
-                ...makeSummaryRows(room.roundWinners),
-            );
-            dom.summaryList.hidden = false;
+                "Three rounds, one unforgettable night. Here?s who took each crown.";
         } else {
             const finalWinner =
                 winners[0] ?? getRoundWinners(room.roundWinners)[0] ?? null;
-            dom.overlayEyebrow.textContent = `${modeMeta.shortName} winner`;
+            dom.overlayEyebrow.textContent = `${modeMeta.shortName} winner${names.length === 1 ? "" : "s"}`;
             dom.overlayTitle.textContent = `${names.join(", ") || finalWinner?.name || "A player"} won ${modeMeta.name}!`;
             dom.overlayMessage.textContent =
                 mode === "pattern"
-                    ? "Every accepted pattern is on the board. Here’s the pattern that did it."
-                    : "The full-card BINGOs are in. What a night.";
+                    ? "Everyone who completed the pattern in time is on the board."
+                    : mode === "normal"
+                      ? "Everyone who completed a line in time is on the board."
+                      : "Everyone who completed a full card in time is on the board.";
             if (mode === "pattern") {
                 renderMiniPattern(dom.overlayPatternGrid, room.pattern);
                 dom.overlayPatternPreview.hidden = false;
             }
         }
+        dom.summaryList.replaceChildren(...makeSummaryRows(room.roundWinners));
+        dom.summaryList.hidden = false;
         return;
     }
 
@@ -1613,10 +1611,11 @@ function renderOverlay(room) {
             dom.overlayMessage.textContent =
                 meta.round === 1
                     ? "One line down, one round in the books. Cards and calls carry into DOUBLE."
-                    : "Two lines, several winners. BLACKOUT is next — every space on the card.";
+                    : "Two lines, several winners. BLACKOUT is next ? every space on the card.";
             dom.overlayNextBtn.hidden = !nextMeta;
-            if (nextMeta)
-                dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
+            if (nextMeta) dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
+            dom.summaryList.replaceChildren(...makeSummaryRows(room.roundWinners));
+            dom.summaryList.hidden = false;
             return;
         }
 
@@ -1628,6 +1627,8 @@ function renderOverlay(room) {
             dom.overlayMessage.textContent =
                 "Everyone who completed the card in the claim window is on the board.";
             dom.overlayCloseBtn.hidden = false;
+            dom.summaryList.replaceChildren(...makeSummaryRows(room.roundWinners));
+            dom.summaryList.hidden = false;
             return;
         }
     }
@@ -1855,6 +1856,7 @@ async function drawBall(source = "manual") {
 
     const room = state.room;
     if (!room || room.status !== "playing") return;
+    if (claimWindowPending(room)) return;
 
     if (source !== "auto" && Date.now() < state.drawLockUntil) return;
 
@@ -1867,6 +1869,7 @@ async function drawBall(source = "manual") {
     }
 
     state.drawInFlight = true;
+    const startedAutoThisAction = source === "auto-start";
     if (source !== "auto") holdDrawLock();
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
@@ -1882,7 +1885,7 @@ async function drawBall(source = "manual") {
                 DEFAULT_INTERVAL_SEC,
         );
         const result =
-            source === "auto-start"
+            startedAutoThisAction
                 ? await backend.startAutoDraw(
                       state.roomCode,
                       chosen,
@@ -1893,13 +1896,22 @@ async function drawBall(source = "manual") {
         if (result.ok) {
             state.pool = state.pool.filter((number) => number !== chosen);
             announceDrawnBall(chosen);
-            if (source === "auto-start") {
+            if (startedAutoThisAction) {
                 showToast(
                     "Auto-draw started. Pause whenever you need a breather.",
                     "success",
                 );
             }
         } else {
+            // If we optimistically started auto-running before the server
+            // confirmed the first draw, roll that back so the UI doesn't get stuck.
+            if (startedAutoThisAction && state.room?.autoRunning && !state.room?.current) {
+                state.room = {
+                    ...state.room,
+                    autoRunning: false,
+                    timer: { ...(state.room.timer ?? {}), nextDrawAt: null },
+                };
+            }
             if (result.error === "drawn") {
                 state.pool = state.pool.filter((number) => number !== chosen);
             }
@@ -1917,7 +1929,15 @@ async function drawBall(source = "manual") {
                 }
             }
         }
-    } catch {
+    } catch (error) {
+        console.error("[host] drawBall failed", error);
+        if (startedAutoThisAction && state.room?.autoRunning && !state.room?.current) {
+            state.room = {
+                ...state.room,
+                autoRunning: false,
+                timer: { ...(state.room.timer ?? {}), nextDrawAt: null },
+            };
+        }
         showToast(
             "Could not draw a ball. Check the connection and try again.",
             "error",
@@ -2229,6 +2249,26 @@ async function copyJoinLink(btn) {
     }
 }
 
+function renderClaimWindowToast(room) {
+    const win = room?.claimWindow;
+    const active = claimWindowOpen(room) && normalizeMode(room?.mode) !== 'classic';
+    if (!active) {
+        if (state.claimWindowToastKey) hideToast();
+        state.claimWindowToastKey = '';
+        return;
+    }
+    const closesAt = Number(win.closesAt);
+    const seconds = Math.max(0, Math.ceil((closesAt - serverNow()) / 1000));
+    const key = `${room?.gameNumber ?? 1}:${room?.round ?? 0}:${win.openedAt ?? ''}:${win.closesAt ?? ''}`;
+    if (state.claimWindowToastKey !== key) {
+        state.claimWindowToastKey = key;
+        showToast(`BINGO called! ${seconds}s claim window open.`, 'info', { sticky: true });
+    } else {
+        // Keep countdown fresh without resetting timers awkwardly.
+        showToast(`BINGO called! ${seconds}s claim window open.`, 'info', { sticky: true });
+    }
+}
+
 function scheduleHostClaimClose(room) {
     clearTimeout(state.claimWindowTimer);
     state.claimWindowTimer = null;
@@ -2463,29 +2503,54 @@ async function handleKickAllPlayers() {
     renderPlayers(state.room ?? {});
 
     let failed = 0;
+    let removedIds = new Set();
     try {
         const results = await Promise.allSettled(
             ids.map((playerId) =>
                 backend.removePlayer(state.roomCode, playerId, "host"),
             ),
         );
-        failed = results.filter(
-            (r) => r.status === "rejected" || r.value?.ok === false,
-        ).length;
+        results.forEach((result, index) => {
+            const playerId = ids[index];
+            const ok =
+                result.status === "fulfilled" && result.value?.ok !== false;
+            if (ok) removedIds.add(playerId);
+            else failed += 1;
+        });
     } catch (error) {
         console.error("[host] Could not kick all players", error);
         failed = total;
     } finally {
         state.kickingAllPlayers = false;
         state.playerRenderKey = "";
-        const latest = await backend
-            .get(`rooms/${state.roomCode}`)
-            .catch(() => null);
-        if (latest) {
+
+        // Prefer authoritative latest room state, but don't keep a stale pre-kick
+        // snapshot if the refresh fails (that makes the UI look stuck).
+        let latest = null;
+        try {
+            latest = await backend.get(`rooms/${state.roomCode}`);
+        } catch (error) {
+            console.warn("[host] Could not refresh room after kick-all", error);
+        }
+
+        if (latest && typeof latest === "object") {
             state.room = latest;
             renderPlayers(latest);
-        } else if (state.room) {
-            renderPlayers(state.room);
+        } else if (state.room && typeof state.room === "object") {
+            const fallback = { ...state.room };
+            if (fallback.players && typeof fallback.players === "object") {
+                const nextPlayers = { ...fallback.players };
+                for (const id of removedIds) delete nextPlayers[id];
+                fallback.players = nextPlayers;
+                fallback.playerCount = Object.keys(nextPlayers).length;
+            }
+            if (fallback.waitlist && typeof fallback.waitlist === "object") {
+                const nextWaitlist = { ...fallback.waitlist };
+                for (const id of removedIds) delete nextWaitlist[id];
+                fallback.waitlist = nextWaitlist;
+            }
+            state.room = fallback;
+            renderPlayers(fallback);
         }
     }
 
@@ -2784,7 +2849,10 @@ async function init() {
     state.countdownTimer = setInterval(() => {
         updateCountdown();
         updateElapsed();
-        if (claimWindowOpen(state.room)) renderOverlay(state.room);
+        if (claimWindowOpen(state.room)) {
+            renderOverlay(state.room);
+            renderClaimWindowToast(state.room);
+        }
     }, 250);
     setupBoard();
     setupPatternEditor();

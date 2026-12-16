@@ -600,6 +600,8 @@ export function createStore({
     if (!room) return { ok: false, error: 'missing' };
     const roundNum = Number(room.round);
     if (Number(round) !== roundNum) return { ok: false, error: 'round' };
+    const mode = normalizeMode(room.mode);
+    const multiWinnerMode = mode !== 'classic';
     const window = activeClaimWindow(room);
     if (window && Number(window.round) !== roundNum) return { ok: false, error: 'window-round' };
     if (
@@ -633,6 +635,29 @@ export function createStore({
 
     const claimedAt = now();
     const winner = normalizeWinner(playerId, player, roundNum, claimedAt);
+
+    // Classic keeps old behavior for now: first valid claim wins immediately.
+    if (!multiWinnerMode) {
+      if (room.claim || acceptedWinnerCount(room, roundNum) > 0) {
+        return { ok: false, error: 'taken' };
+      }
+      clearClaimWindowTimer(roomCode);
+      const finished = isGameComplete({ mode, round: roundNum });
+      const updates = {
+        autoRunning: false,
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+        claim: winner,
+        claimWindow: null,
+        claimRequests: null,
+        roundWinners: { ...(room.roundWinners ?? {}), [roundNum]: { ...(room.roundWinners?.[roundNum] ?? {}), [playerId]: winner } },
+        status: finished ? 'finished' : 'roundOver',
+        finishedAt: finished ? claimedAt : (room.finishedAt ?? null),
+      };
+      publish(applyMerge(`rooms/${roomCode}`, updates));
+      return { ok: true, winner, finalized: true };
+    }
+
     const existingWindow = window;
     const opensAt = existingWindow?.openedAt ?? claimedAt;
     const closesAt = existingWindow?.closesAt ?? (claimedAt + CLAIM_WINDOW_MS);
@@ -666,7 +691,7 @@ export function createStore({
     if (!room) return { ok: false, error: 'missing' };
     if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
     if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
-    if (room.claim) return { ok: false, error: 'claimed' };
+    if (normalizeMode(room.mode) === 'classic' && room.claim) return { ok: false, error: 'claimed' };
     if (!Number.isInteger(number) || number < 1 || number > 75) {
       return { ok: false, error: 'number' };
     }
@@ -702,7 +727,7 @@ export function createStore({
     if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
     if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
     if (room.drawMode !== 'auto') return { ok: false, error: 'not-auto' };
-    if (room.claim) return { ok: false, error: 'claimed' };
+    if (normalizeMode(room.mode) === 'classic' && room.claim) return { ok: false, error: 'claimed' };
     if (!Number.isInteger(number) || number < 1 || number > 75) {
       return { ok: false, error: 'number' };
     }
@@ -849,7 +874,8 @@ export function createStore({
       return { ok: false, error: 'not-ready' };
     }
     if (claimWindowPending(room)) return { ok: false, error: 'claim-window' };
-    if (acceptedWinnerCount(room, room.round) < requiredWinners(room)) {
+    // Classic keeps single-winner rounds; non-classic modes don't use startNextRound.
+    if (acceptedWinnerCount(room, room.round) < 1) {
       return { ok: false, error: 'winner' };
     }
 

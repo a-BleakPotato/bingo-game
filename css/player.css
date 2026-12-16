@@ -814,6 +814,15 @@ body.player-page::before {
   cursor: default;
 }
 
+.bingo-button.is-claimed,
+.bingo-button.is-claimed:disabled {
+  background: linear-gradient(180deg, #7ecf9a 0%, #4aa86b 100%);
+  color: #10331f;
+  filter: none;
+  opacity: 0.96;
+}
+
+
 .freeze-overlay {
   position: fixed;
   inset: 0;

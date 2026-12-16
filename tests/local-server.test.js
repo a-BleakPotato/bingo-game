@@ -158,9 +158,10 @@ test(`local joinRoom enforces lobby-only, the ${MAX_PLAYERS}-player cap, and uni
   assert.deepEqual(missing, { ok: false, error: 'missing' });
 });
 
-test('local claimRound opens a 10s claim window and accepts multiple unique winners', () => {
+test('local claimRound opens a 10s claim window and accepts multiple unique winners (non-classic)', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'CLAIM');
+  store.merge('rooms/CLAIM', { mode: 'normal', pattern: null });
 
   const alice = store.claimRound('CLAIM', 'alice', 1);
   const bob = store.claimRound('CLAIM', 'bob', 1);
@@ -199,14 +200,16 @@ test('local claimRound opens a 10s claim window and accepts multiple unique winn
   assert.equal(closed.winners.length, 2);
 
   const finalRoom = store.read('rooms/CLAIM');
-  assert.equal(finalRoom.status, 'roundOver');
+  // Normal mode is single-round, so enough winners finalize the game.
+  assert.equal(finalRoom.status, 'finished');
   assert.equal(finalRoom.claimWindow, null);
   assert.equal(finalRoom.claim, null);
 });
 
-test('local claimRound rejects a late claim after the window closes', () => {
+test('local claimRound rejects a late claim after the window closes (non-classic)', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'LATE');
+  store.merge('rooms/LATE', { mode: 'normal', pattern: null });
 
   const alice = store.claimRound('LATE', 'alice', 1);
   assert.equal(alice.ok, true);
@@ -228,6 +231,24 @@ test('local claimRound rejects a late claim after the window closes', () => {
   const late = store.claimRound('LATE', 'carol', 1);
   assert.equal(late.ok, false);
   assert.equal(late.error, 'late');
+});
+
+test('classic claimRound keeps immediate single-winner behavior', () => {
+  const store = createStore();
+  addClaimReadyRoom(store, 'CLASS', 1); // classic
+
+  const alice = store.claimRound('CLASS', 'alice', 1);
+  assert.equal(alice.ok, true);
+  assert.equal(alice.finalized, true);
+
+  const room = store.read('rooms/CLASS');
+  assert.equal(room.status, 'roundOver');
+  assert.equal(room.claimWindow, null);
+  assert.ok(room.claim?.playerId === 'alice');
+
+  const bob = store.claimRound('CLASS', 'bob', 1);
+  assert.equal(bob.ok, false);
+  assert.equal(bob.error, 'not-playing');
 });
 
 test('local claimRound rejects undrawn marks instead of trusting the client', () => {
@@ -256,9 +277,10 @@ test('local claimRound rejects undrawn marks instead of trusting the client', ()
   assert.equal(store.read('rooms/CHEAT/status'), 'playing');
 });
 
-test('two WebSocket clients claiming at the same time both win in the claim window', async () => {
+test('two WebSocket clients claiming at the same time both win in the claim window (non-classic)', async () => {
   const store = createStore();
   addClaimReadyRoom(store, 'RACE1');
+  store.merge('rooms/RACE1', { mode: 'normal', pattern: null });
 
   const server = createGameServer({ host: '127.0.0.1', port: 0, store });
   await once(server.wss, 'listening');
@@ -559,13 +581,13 @@ test('local claimRound requires a full card in blackout-only mode', () => {
   assert.equal(store.read('rooms/BLK1/status'), 'finished');
 });
 
-test('local rejectClaim is a legacy no-op; closeClaimWindow finalizes', () => {
+test('local rejectClaim is a legacy no-op; closeClaimWindow finalizes (non-classic)', () => {
   let clock = 8_000;
   const store = createStore({ now: () => clock });
   const card = generateCard(seededRng(64));
   const lineNumbers = LINES[0].map((index) => card[index]).filter(Boolean);
 
-  store.createRoom('AUTO3', liveRoom({ drawMode: 'auto', autoRunning: true, drawn: lineNumbers }));
+  store.createRoom('AUTO3', liveRoom({ mode: 'normal', drawMode: 'auto', autoRunning: true, drawn: lineNumbers }));
   store.merge('rooms/AUTO3', {
     playerCount: 1,
     'players/ana': { name: 'Ana', joinedAt: 2, card, marks: marksForLine(card, 0) },
@@ -586,7 +608,8 @@ test('local rejectClaim is a legacy no-op; closeClaimWindow finalizes', () => {
   const closed = store.closeClaimWindow('AUTO3');
   assert.equal(closed.ok, true);
   assert.equal(closed.finalized, true);
-  assert.equal(store.read('rooms/AUTO3/status'), 'roundOver');
+  // Normal mode is single-round, so finalization ends the game.
+  assert.equal(store.read('rooms/AUTO3/status'), 'finished');
   assert.equal(store.read('rooms/AUTO3/autoRunning'), false);
   assert.equal(store.read('rooms/AUTO3/claimWindow'), null);
   assert.equal(store.read('rooms/AUTO3/timer/nextDrawAt'), null);

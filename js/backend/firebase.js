@@ -444,10 +444,14 @@ export async function createFirebaseBackend() {
     if (!room) return { ok: false, error: 'missing' };
     const roundNum = Number(room.round);
     if (Number(round) !== roundNum) return { ok: false, error: 'round' };
+    const mode = normalizeMode(room.mode);
+    const multiWinnerMode = mode !== 'classic';
+
     if (claimWindowExpired(room) && Number(room.claimWindow?.round) === roundNum) {
       return { ok: false, error: 'late' };
     }
     if (room.status !== 'playing' && !claimWindowOpen(room)) return { ok: false, error: 'not-playing' };
+    if (room.status === 'paused') return { ok: false, error: 'paused' };
     if (hasWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
     if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
 
@@ -464,6 +468,34 @@ export async function createFirebaseBackend() {
     });
     if (!validation.valid) return { ok: false, error: validation.reason || 'invalid' };
 
+    // Classic keeps old behavior for now: first valid claim wins immediately.
+    if (!multiWinnerMode) {
+      if (room.claim || winnersArray(room, roundNum).length > 0) {
+        return { ok: false, error: 'taken' };
+      }
+      const claimedAt = serverNow();
+      const winner = {
+        playerId,
+        name: normalizeName(player.name) || 'Player',
+        round: roundNum,
+        claimedAt,
+      };
+      const finished = isGameComplete({ mode, round: roundNum });
+      await updateAt(ref(db, `rooms/${roomCodeNorm}`), {
+        autoRunning: false,
+        claim: winner,
+        claimWindow: null,
+        claimRequests: null,
+        [`roundWinners/${roundNum}/${playerId}`]: winner,
+        status: finished ? 'finished' : 'roundOver',
+        finishedAt: finished ? claimedAt : (room.finishedAt ?? null),
+        pausedAt: null,
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+      });
+      return { ok: true, winner, finalized: true };
+    }
+
     const request = {
       playerId,
       name: normalizeName(player.name),
@@ -479,6 +511,7 @@ export async function createFirebaseBackend() {
     const roomCodeNorm = roomCode;
     const room = await getPath(`rooms/${roomCodeNorm}`);
     if (!room) return { ok: false, error: 'missing' };
+    if (normalizeMode(room.mode) === 'classic') return { ok: false, error: 'classic-mode' };
     const request = room.claimRequests?.[playerId];
     if (!request) return { ok: false, error: 'request' };
     const roundNum = Number(room.round);
@@ -539,6 +572,13 @@ export async function createFirebaseBackend() {
   async function closeClaimWindow(roomCode) {
     const room = await getPath(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
+    if (normalizeMode(room.mode) === 'classic') {
+      // Classic has no multi-winner claim window.
+      if (room.claimWindow || room.claimRequests) {
+        await updateAt(ref(db, `rooms/${roomCode}`), { claimWindow: null, claimRequests: null }).catch(() => {});
+      }
+      return { ok: false, error: 'classic-mode' };
+    }
     const win = room.claimWindow;
     if (!win || typeof win !== 'object' || win.status === 'closed') {
       return { ok: false, error: 'no-window' };
@@ -655,7 +695,7 @@ export async function createFirebaseBackend() {
           failure = 'claim-window';
           return;
         }
-        if (current.claim) {
+        if (normalizeMode(current.mode) === 'classic' && current.claim) {
           failure = 'claimed';
           return;
         }
@@ -720,7 +760,7 @@ export async function createFirebaseBackend() {
           failure = 'claim-window';
           return;
         }
-        if (current.claim) {
+        if (normalizeMode(current.mode) === 'classic' && current.claim) {
           failure = 'claimed';
           return;
         }
