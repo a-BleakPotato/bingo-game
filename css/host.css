@@ -1741,6 +1741,16 @@ body.host-page::before {
   color: rgba(23, 26, 58, 0.32);
 }
 
+.summary-list.is-winners-only {
+  max-height: min(38vh, 260px);
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.summary-row.is-winner {
+  justify-content: flex-start;
+}
+
 .claim-window-note {
   margin: 1rem auto 0;
   color: rgba(23, 26, 58, 0.62);

@@ -241,11 +241,21 @@ export function createStore({
 
   function publish(changedPaths) {
     if (changedPaths.length === 0) return;
+    // If a specific nested path changed (e.g. players/<id> removed), subscribers
+    // listening to an ancestor (e.g. rooms/<code>) must also be notified.
+    const expanded = new Set(changedPaths);
+    for (const changed of changedPaths) {
+      const parts = normalizePath(changed).split('/').filter(Boolean);
+      for (let i = 0; i < parts.length; i += 1) {
+        expanded.add(parts.slice(0, i).join('/'));
+      }
+    }
+    const effective = [...expanded];
     const affected = [];
 
     for (const subscription of subscribers) {
       if (!subscription.active) continue;
-      if (changedPaths.some((changed) => related(changed, subscription.path))) {
+      if (effective.some((changed) => related(changed, subscription.path))) {
         affected.push(subscription);
       }
     }
@@ -554,6 +564,8 @@ export function createStore({
       updates[`waitlist/${playerId}`] = null;
     }
 
+    // Apply first so the publish path computes changed paths correctly
+    // (nested player/waitlist removals can be missed as "affected" otherwise).
     publish(applyMerge(`rooms/${roomCode}`, updates));
     return { ok: true, removed: true };
   }

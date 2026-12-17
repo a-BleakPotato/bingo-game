@@ -371,6 +371,44 @@ export async function createFirebaseBackend() {
   }
 
   async function removePlayer(roomCode, playerId, reason = 'host') {
+    const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
+    const isSelf = Boolean(playerId && userId && playerId === userId);
+
+    // Self-removal must use per-path writes allowed by RTDB rules (players
+    // cannot transact the whole room). Host/kick removal uses a room transaction.
+    if (isSelf && safeReason !== 'host') {
+      const room = await getPath(`rooms/${roomCode}`);
+      if (!room) return { ok: true, removed: false, reason: 'missing-room' };
+      const wasPlayer = Boolean(room.players?.[playerId]);
+      const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+      if (!wasPlayer && !wasWaitlisted) return { ok: true, removed: false };
+
+      if (wasPlayer && (room.claim?.playerId === playerId || room.claimRequests?.[playerId])) {
+        return { ok: false, error: 'pending-claim', removed: false };
+      }
+      if (
+        wasPlayer &&
+        claimWindowOpen(room) &&
+        Number(room.claimWindow?.round) === Number(room.round) &&
+        hasWinner(room, playerId, room.round)
+      ) {
+        return { ok: false, error: 'accepted-winner', removed: false };
+      }
+
+      if (wasPlayer) {
+        await removeAt(ref(db, `rooms/${roomCode}/players/${playerId}`));
+        // Keep playerCount in sync (playerCount is writable by any auth user).
+        await runTransaction(ref(db, `rooms/${roomCode}/playerCount`), (current) => {
+          const next = Number(current ?? 0) - 1;
+          return Number.isFinite(next) ? Math.max(0, next) : 0;
+        }).catch(() => {});
+      }
+      if (wasWaitlisted) {
+        await removeAt(ref(db, `rooms/${roomCode}/waitlist/${playerId}`)).catch(() => {});
+      }
+      return { ok: true, removed: true };
+    }
+
     const result = { ok: true, removed: false };
     await runTransaction(roomRef(roomCode), (current) => {
       if (!current) {
@@ -404,7 +442,6 @@ export async function createFirebaseBackend() {
         return; // abort
       }
 
-      const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
       const room = { ...current };
       if (wasPlayer) {
         const players = { ...(current.players ?? {}) };
@@ -1165,18 +1202,25 @@ export async function createFirebaseBackend() {
       ref(db, '.info/connected'),
       (snapshot) => {
         if (snapshot.val() !== true) return;
+        if (!presence || presence.roomCode !== roomCode || presence.closing) return;
         void (async () => {
           try {
+            if (!presence || presence.roomCode !== roomCode || presence.closing) return;
             // If the host vanishes without closing the room, mark when that
             // happened. Rooms with an old marker are swept after the shared
             // grace period. The activeRooms index is removed by that sweep (or
             // immediately by closeRoom), so a reconnect inside the grace
             // period keeps the room and its slot.
             await onDisconnect(disconnectedRef).set(serverTimestamp());
+            if (!presence || presence.roomCode !== roomCode || presence.closing) {
+              await onDisconnect(disconnectedRef).cancel().catch(() => {});
+              return;
+            }
 
             const current = await get(ref(db, `rooms/${roomCode}`));
             const room = current.val();
             if (!room) return;
+            if (!presence || presence.roomCode !== roomCode || presence.closing) return;
 
             const updates = { hostLastSeenAt: serverTimestamp() };
             if (
@@ -1198,11 +1242,12 @@ export async function createFirebaseBackend() {
       () => {},
     );
 
-    presence = { roomCode, disconnectedRef, heartbeatRef, unsubscribe };
+    presence = { roomCode, disconnectedRef, heartbeatRef, unsubscribe, closing: false };
   }
 
   function unregisterHostPresence() {
     if (!presence) return;
+    presence.closing = true;
     presence.unsubscribe();
     void onDisconnect(presence.disconnectedRef).cancel().catch(() => {});
     presence = null;
@@ -1228,9 +1273,64 @@ export async function createFirebaseBackend() {
   }
 
   async function closeRoom(roomCode) {
+    const disconnectedRef = ref(db, `rooms/${roomCode}/hostDisconnectedAt`);
+
+    // Stop local presence handlers first so they can't write after close.
     unregisterHostPresence();
-    await removeAt(roomRef(roomCode));
-    await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+
+    // Cancel server-side onDisconnect BEFORE deleting the room. Otherwise a
+    // page navigation/disconnect can fire the pending onDisconnect and recreate
+    // rooms/<code> (leaving an orphan room with activeRooms already removed).
+    try {
+      await onDisconnect(disconnectedRef).cancel();
+    } catch (error) {
+      console.warn('[firebase] closeRoom: onDisconnect cancel failed', error);
+    }
+
+    const removeRoomOnce = async () => {
+      await removeAt(roomRef(roomCode));
+    };
+    const removeIndexOnce = async () => {
+      await removeAt(ref(db, `activeRooms/${roomCode}`));
+    };
+
+    let roomDeleted = false;
+    try {
+      await removeRoomOnce();
+      roomDeleted = true;
+    } catch (error) {
+      console.warn('[firebase] closeRoom: room delete failed', error);
+    }
+    try {
+      await removeIndexOnce();
+    } catch (error) {
+      console.warn('[firebase] closeRoom: activeRooms delete failed', error);
+    }
+
+    // Defensive cleanup: an in-flight presence/heartbeat may have recreated
+    // records during the close window. Cancel onDisconnect again, then delete
+    // both records again.
+    try { await onDisconnect(disconnectedRef).cancel(); } catch {}
+    try { await removeRoomOnce(); roomDeleted = true; } catch (error) {
+      console.warn('[firebase] closeRoom: room cleanup delete failed', error);
+    }
+    try { await removeIndexOnce(); } catch (error) {
+      console.warn('[firebase] closeRoom: activeRooms cleanup delete failed', error);
+    }
+
+    if (!roomDeleted) {
+      // Last resort: mark closed so stale sweep can remove it later, but report
+      // failure to caller so the host UI does not pretend the room is gone.
+      try {
+        await updateAt(roomRef(roomCode), {
+          status: 'closed',
+          closedAt: serverNow(),
+          hostDisconnectedAt: serverNow(),
+        });
+      } catch {}
+      return { ok: false, error: 'room-delete-failed' };
+    }
+
     return { ok: true };
   }
 
