@@ -1260,8 +1260,8 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
                 );
                 return;
             }
-            // Best-effort: remove the anonymous Firebase Auth user too (no-op on local).
-            try { await backend?.deleteSelfUser?.(); } catch {}
+            // Keep the anonymous Auth account: deleting it could invalidate a
+            // host session that shares the same Firebase app/storage.
             leaveRoomLocally({
                 goLanding: true,
                 landingMessage: "You left the room.",
@@ -1283,8 +1283,8 @@ async function performLeave(reason = "left", { confirm = true } = {}) {
             );
             return;
         }
-        // If room is gone or missing, treat as success.
-        try { await backend?.deleteSelfUser?.(); } catch {}
+        // If room is gone or missing, treat as success. Keep the anonymous Auth
+        // account so a host in the same browser is never signed out by leaving.
         leaveRoomLocally({
             goLanding: true,
             landingMessage: "You left the room.",
@@ -2754,7 +2754,9 @@ async function init() {
     }, 500);
 
     try {
-        backend = await getBackend();
+        // Use the player-specific Firebase app so this tab gets its own
+        // anonymous uid, independent of the host tab in the same browser.
+        backend = await getBackend("player");
     } catch {
         showCodeScreen({
             message: "Could not start the game client. Reload the page.",

@@ -32,7 +32,14 @@ import {
   clampIntervalSec,
   isRoomStale,
 } from '../limits.js';
-import { EMULATOR_PORT, USE_EMULATOR, app, db } from './firebase-config.js';
+import {
+  EMULATOR_PORT,
+  USE_EMULATOR,
+  app,
+  db as defaultDb,
+  playerApp,
+  playerDb,
+} from './firebase-config.js';
 import { getClaimKey } from './claim-key.js';
 
 const ALL_NUMBERS = 75;
@@ -43,7 +50,14 @@ export const MIN_WINNERS_PER_ROUND = 3;
  * Firebase Realtime Database backend. Loaded only when VITE_BACKEND=firebase.
  * Everything below mirrors js/backend/local.js operation-for-operation.
  */
-export async function createFirebaseBackend() {
+export async function createFirebaseBackend(role = 'host') {
+  // The player uses a second Firebase app so its anonymous Auth session is
+  // stored under a different namespace than the host's. All helpers below are
+  // nested in this factory, so the local `db` binding selects the right DB.
+  const isPlayer = role === 'player';
+  const activeApp = isPlayer ? playerApp : app;
+  const db = isPlayer ? playerDb : defaultDb;
+
   if (USE_EMULATOR) {
     const emulatorHost = window.location.hostname.replace(/^\[|\]$/g, '');
     connectDatabaseEmulator(db, emulatorHost, EMULATOR_PORT);
@@ -51,7 +65,7 @@ export async function createFirebaseBackend() {
 
   // The Realtime Database rules require an authenticated user. Sign in before
   // returning the backend so no read or write can race ahead of auth.
-  const auth = getAuth(app);
+  const auth = getAuth(activeApp);
   let userId = auth.currentUser?.uid ?? null;
   if (!userId) {
     try {
@@ -70,11 +84,18 @@ export async function createFirebaseBackend() {
   void (async () => {
     try {
       const { getAnalytics, isSupported } = await import('firebase/analytics');
-      if (await isSupported()) getAnalytics(app);
+      if (await isSupported()) getAnalytics(activeApp);
     } catch {
       // Analytics is best-effort only.
     }
   })();
+
+  // Best-effort stale-room cleanup (legacy/orphan rooms). Runs on startup and
+  // periodically; deletions are still enforced by RTDB rules.
+  void sweepStaleRooms().catch(() => {});
+  setInterval(() => {
+    void sweepStaleRooms().catch(() => {});
+  }, 60_000).unref?.();
 
   let clockOffset = 0;
   onValue(
@@ -166,21 +187,35 @@ export async function createFirebaseBackend() {
    * transaction below remains the real guard against exceeding the cap.
    */
   async function sweepStaleRooms() {
-    let index;
-    try {
-      index = await getPath('activeRooms');
-    } catch {
-      return;
-    }
-    if (!index || typeof index !== 'object') return;
+    const nowMs = serverNow();
+    const [index, rooms] = await Promise.all([
+      getPath('activeRooms').catch(() => null),
+      getPath('rooms').catch(() => null),
+    ]);
 
-    for (const [roomCode, present] of Object.entries(index)) {
-      if (!present) {
+    const indexEntries = index && typeof index === 'object' ? Object.entries(index) : [];
+    const roomEntries = rooms && typeof rooms === 'object' ? Object.entries(rooms) : [];
+    const codes = new Set([...indexEntries.map(([code]) => code), ...roomEntries.map(([code]) => code)]);
+
+    for (const roomCode of codes) {
+      const indexValue = index && typeof index === 'object' ? index[roomCode] : null;
+      const room = rooms && typeof rooms === 'object' ? rooms[roomCode] : await getPath(`rooms/${roomCode}`).catch(() => null);
+
+      if (indexValue && !room) {
+        // Orphaned active index entry.
         await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
         continue;
       }
-      const room = await getPath(`rooms/${roomCode}`).catch(() => null);
-      if (!room || isRoomStale(room, serverNow(), HOST_GRACE_MS)) {
+
+      if (!room) {
+        if (indexValue !== undefined) {
+          await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+        }
+        continue;
+      }
+
+      if (isRoomStale(room, nowMs, HOST_GRACE_MS)) {
+        // Stale/legacy rooms are cleaned up automatically after the grace window.
         await removeAt(roomRef(roomCode)).catch(() => {});
         await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
       }
@@ -700,6 +735,7 @@ export async function createFirebaseBackend() {
     const room = {
       ...(initialState ?? {}),
       hostId,
+      hostAuthUid: authHostId,
       hostDisconnectedAt: null,
       hostLastSeenAt: serverNow(),
     };
@@ -1257,14 +1293,21 @@ export async function createFirebaseBackend() {
     const snapshot = await get(roomRef(roomCode)).catch(() => null);
     const room = snapshot?.val();
     if (!room) return { ok: false, error: 'missing' };
-    if (hostId && room.hostId && room.hostId !== hostId) {
+    const ownerUid = room.hostAuthUid || room.hostId || null;
+    if (ownerUid && ownerUid !== userId) {
       return { ok: false, error: 'host' };
     }
 
-    await updateAt(roomRef(roomCode), {
+    const updates = {
       hostDisconnectedAt: null,
       hostLastSeenAt: serverNow(),
-    });
+    };
+    // Backfill hostAuthUid for rooms created before the field existed.
+    if (!room.hostAuthUid && room.hostId === userId) {
+      updates.hostAuthUid = userId;
+    }
+
+    await updateAt(roomRef(roomCode), updates);
     const indexSnapshot = await get(ref(db, `activeRooms/${roomCode}`));
     if (indexSnapshot.val() !== true) {
       await setAt(ref(db, `activeRooms/${roomCode}`), true);
@@ -1294,33 +1337,82 @@ export async function createFirebaseBackend() {
       await removeAt(ref(db, `activeRooms/${roomCode}`));
     };
 
+    const existing = await get(roomRef(roomCode)).catch(() => null);
+    const room = existing?.val?.() ?? null;
+    if (!room) {
+      await removeIndexOnce().catch(() => {});
+      return { ok: true, removed: false, reason: 'missing-room' };
+    }
+
+    const ownerUid = room?.hostAuthUid || room?.hostId || null;
+    const ownsRoom = !ownerUid || ownerUid === userId;
+
     let roomDeleted = false;
+    let roomDeleteError = null;
     try {
       await removeRoomOnce();
       roomDeleted = true;
     } catch (error) {
+      roomDeleteError = error;
       console.warn('[firebase] closeRoom: room delete failed', error);
     }
-    try {
-      await removeIndexOnce();
-    } catch (error) {
-      console.warn('[firebase] closeRoom: activeRooms delete failed', error);
+
+    if (roomDeleted) {
+      try {
+        await removeIndexOnce();
+      } catch (error) {
+        console.warn('[firebase] closeRoom: activeRooms delete failed', error);
+      }
     }
 
     // Defensive cleanup: an in-flight presence/heartbeat may have recreated
     // records during the close window. Cancel onDisconnect again, then delete
-    // both records again.
+    // the room again. Only remove activeRooms when the room is actually gone.
     try { await onDisconnect(disconnectedRef).cancel(); } catch {}
-    try { await removeRoomOnce(); roomDeleted = true; } catch (error) {
-      console.warn('[firebase] closeRoom: room cleanup delete failed', error);
+    if (!roomDeleted) {
+      try {
+        await removeRoomOnce();
+        roomDeleted = true;
+        roomDeleteError = null;
+      } catch (error) {
+        roomDeleteError = error;
+        console.warn('[firebase] closeRoom: room cleanup delete failed', error);
+      }
+    } else {
+      // Room was deleted once; make sure it did not come back.
+      try { await removeRoomOnce(); } catch {}
     }
-    try { await removeIndexOnce(); } catch (error) {
-      console.warn('[firebase] closeRoom: activeRooms cleanup delete failed', error);
+    if (roomDeleted) {
+      try { await removeIndexOnce(); } catch (error) {
+        console.warn('[firebase] closeRoom: activeRooms cleanup delete failed', error);
+      }
     }
 
     if (!roomDeleted) {
-      // Last resort: mark closed so stale sweep can remove it later, but report
-      // failure to caller so the host UI does not pretend the room is gone.
+      const code = String(roomDeleteError?.code || roomDeleteError?.message || '').toUpperCase();
+      const permissionDenied = code.includes('PERMISSION_DENIED') || code.includes('PERMISSION DENIED');
+      if (permissionDenied) {
+        // Legacy/unowned room: if it's already stale, the normal stale-delete
+        // rule/sweep can remove it. Try stale cleanup once (best effort).
+        try {
+          const staleCleanup = await cleanupAbandonedRoom(roomCode);
+          if (staleCleanup?.ok) {
+            return { ok: true, removed: true, staleCleanup: true };
+          }
+        } catch {}
+
+        // Do NOT remove activeRooms here; that would orphan the room record.
+        return {
+          ok: false,
+          error: 'permission-denied',
+          ownsRoom,
+          ownerUid: ownerUid ?? null,
+          currentUid: userId ?? null,
+        };
+      }
+
+      // Last resort for non-permission failures: mark closed so stale sweep can
+      // remove it later. (Permission-denied would fail this too.)
       try {
         await updateAt(roomRef(roomCode), {
           status: 'closed',

@@ -794,6 +794,13 @@ async function createRoom() {
     );
 }
 
+function ownsRoom(room) {
+    if (!room) return false;
+    const ids = [room.hostAuthUid, room.hostId].filter(Boolean);
+    if (ids.length === 0) return false;
+    return ids.includes(state.hostId);
+}
+
 async function openExistingRoom(code) {
     state.hostId = getHostId();
     const room = await backend.get(`rooms/${code}`);
@@ -802,7 +809,7 @@ async function openExistingRoom(code) {
     // the same host id reclaims it; a missing room means the grace period ran
     // out, and init() opens a fresh room instead of stranding the host.
     if (!room) return "missing";
-    if (room.hostId !== state.hostId) return "forbidden";
+    if (!ownsRoom(room)) return "forbidden";
     return "ok";
 }
 
@@ -823,7 +830,7 @@ function subscribeToConnection() {
                     );
                     return;
                 }
-                if (room.hostId !== state.hostId) {
+                if (!ownsRoom(room)) {
                     showFatal(
                         "This browser is not the host for that room anymore.",
                     );
@@ -866,7 +873,7 @@ function attachRoom(code) {
             );
             return;
         }
-        if (room.hostId !== state.hostId) {
+        if (!ownsRoom(room)) {
             showFatal("This browser is not the host for that room anymore.");
             return;
         }
@@ -2628,11 +2635,21 @@ async function closeRoom() {
     try {
         const result = await backend.closeRoom(roomCode, state.hostId);
         if (result && result.ok === false) {
-            throw new Error(result.error || 'close-failed');
+            const err = new Error(result.error || 'close-failed');
+            err.code = result.error || 'close-failed';
+            throw err;
         }
     } catch (error) {
         console.error('[host] closeRoom failed', error);
-        showToast('Could not fully close the room in the database. Try again.', 'error');
+        const code = String(error?.code || error?.message || '').toLowerCase();
+        if (code.includes('permission')) {
+            showToast(
+                "This room can't be closed by this host session (Firebase permission denied). If it's a legacy/stale room, wait for auto-cleanup or remove it once in Firebase Console. Also make sure the latest database.rules.json is published.",
+                'error',
+            );
+        } else {
+            showToast('Could not fully close the room in the database. Try again.', 'error');
+        }
         state.closing = false;
         state.skipUnloadGuard = false;
         return;
@@ -2923,6 +2940,9 @@ async function init() {
         // Firebase identities come from auth, so resolve the host id only after
         // the backend (and its anonymous sign-in) is ready.
         state.hostId = getHostId();
+        if (backend?.name === 'firebase') {
+            void backend.sweepStaleRooms?.().catch(() => {});
+        }
         await detectPublicOrigin();
         const requestedCode = normalizeRoomCode(
             new URLSearchParams(window.location.search).get("room"),

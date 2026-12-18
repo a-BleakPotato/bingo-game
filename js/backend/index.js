@@ -10,18 +10,26 @@
 const requested = String(import.meta.env?.VITE_BACKEND ?? 'local').toLowerCase();
 const backendName = requested === 'firebase' ? 'firebase' : 'local';
 
-let backendPromise = null;
+const backendPromises = new Map();
 
 export function getBackendName() {
   return backendName;
 }
 
-export function getBackend() {
-  if (!backendPromise) {
-    backendPromise =
+/**
+ * Game code passes 'player' from player.html so Firebase uses a separate named
+ * app (and therefore a separate anonymous Auth identity) from the host. Local
+ * mode ignores the role.
+ */
+export function getBackend(role = 'host') {
+  const key = backendName === 'firebase' ? role : 'local';
+  if (!backendPromises.has(key)) {
+    backendPromises.set(
+      key,
       backendName === 'firebase'
-        ? import('./firebase.js').then((module) => module.createFirebaseBackend())
-        : import('./local.js').then((module) => module.createLocalBackend());
+        ? import('./firebase.js').then((module) => module.createFirebaseBackend(role))
+        : import('./local.js').then((module) => module.createLocalBackend()),
+    );
   }
-  return backendPromise;
+  return backendPromises.get(key);
 }
