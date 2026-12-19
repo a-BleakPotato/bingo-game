@@ -416,12 +416,34 @@ export function getPlayerInitial(name) {
   return normalized ? Array.from(normalized)[0].toUpperCase() : '?';
 }
 
+/**
+ * Normalize the winner shapes used across rounds:
+ *   { name }                       legacy single winner
+ *   { playerId: { name, ... } }    per-player winner map (current schema)
+ *   [{ name, ... }]                ordered winner list
+ */
+export function getRoundWinners(roundWinners, round) {
+  const value = roundWinners?.[round] ?? roundWinners?.[String(round)];
+  if (!value || typeof value !== 'object') return [];
+  if (Array.isArray(value)) {
+    return value.filter((winner) => winner && typeof winner === 'object');
+  }
+  if (value.name || value.playerId) return [value];
+  return Object.entries(value)
+    .filter(([, winner]) => winner && typeof winner === 'object')
+    .map(([playerId, winner]) => ({ playerId, ...winner }));
+}
+
 export function getWinnersByRound(roundWinners = {}) {
-  return ROUNDS.map((meta) => ({
-    round: meta.round,
-    roundName: meta.name,
-    winner: roundWinners?.[meta.round] ?? roundWinners?.[String(meta.round)] ?? null,
-  }));
+  return ROUNDS.map((meta) => {
+    const winners = getRoundWinners(roundWinners, meta.round);
+    return {
+      round: meta.round,
+      roundName: meta.name,
+      winners,
+      winner: winners[0] ?? null,
+    };
+  });
 }
 
 

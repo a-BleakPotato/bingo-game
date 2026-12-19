@@ -5,6 +5,8 @@
  * announceBall(letter, number). Player pages never import this module.
  */
 
+import { getRoundWinners } from './game-logic.js';
+
 export const ANNOUNCER_STORAGE_KEY = 'bingoNight.announcer';
 export const RATE_MIN = 0.6;
 export const RATE_MAX = 1.4;
@@ -75,10 +77,16 @@ export function collectNewWinAnnouncements(room, tracker) {
     .sort((a, b) => a - b);
   const gameNumber = Number(room?.gameNumber ?? 1);
   const out = [];
+  const namesFor = (round) =>
+    getRoundWinners(winners, round)
+      .map((winner) => winner?.name)
+      .filter(Boolean)
+      .join(', ');
+
   if (!t.primed) {
     for (const round of rounds) {
       t.seen.add(makeWinKey(gameNumber, round));
-      out.push({ gameNumber, round, name: winners[round]?.name ?? '', announce: false, reason: 'initial-snapshot' });
+      out.push({ gameNumber, round, name: namesFor(round), announce: false, reason: 'initial-snapshot' });
     }
     t.primed = true;
     return out;
@@ -88,7 +96,7 @@ export function collectNewWinAnnouncements(room, tracker) {
     const key = makeWinKey(gameNumber, round);
     if (t.seen.has(key)) continue;
     t.seen.add(key);
-    newRounds.push({ round, key, name: winners[round]?.name ?? '' });
+    newRounds.push({ round, key, name: namesFor(round) });
   }
   // Announce only the latest newly-seen winner. Earlier unseen rounds are marked
   // seen but not spoken (prevents replay storms after missed snapshots/reconnects).

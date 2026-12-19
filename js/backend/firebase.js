@@ -32,16 +32,32 @@ import {
   clampIntervalSec,
   isRoomStale,
 } from '../limits.js';
-import { EMULATOR_PORT, USE_EMULATOR, app, db } from './firebase-config.js';
+import {
+  EMULATOR_PORT,
+  USE_EMULATOR,
+  app,
+  db as defaultDb,
+  playerApp,
+  playerDb,
+} from './firebase-config.js';
 import { getClaimKey } from './claim-key.js';
 
 const ALL_NUMBERS = 75;
+export const CLAIM_WINDOW_MS = 10_000;
+export const MIN_WINNERS_PER_ROUND = 3;
 
 /**
  * Firebase Realtime Database backend. Loaded only when VITE_BACKEND=firebase.
  * Everything below mirrors js/backend/local.js operation-for-operation.
  */
-export async function createFirebaseBackend() {
+export async function createFirebaseBackend(role = 'host') {
+  // The player uses a second Firebase app so its anonymous Auth session is
+  // stored under a different namespace than the host's. All helpers below are
+  // nested in this factory, so the local `db` binding selects the right DB.
+  const isPlayer = role === 'player';
+  const activeApp = isPlayer ? playerApp : app;
+  const db = isPlayer ? playerDb : defaultDb;
+
   if (USE_EMULATOR) {
     const emulatorHost = window.location.hostname.replace(/^\[|\]$/g, '');
     connectDatabaseEmulator(db, emulatorHost, EMULATOR_PORT);
@@ -49,7 +65,7 @@ export async function createFirebaseBackend() {
 
   // The Realtime Database rules require an authenticated user. Sign in before
   // returning the backend so no read or write can race ahead of auth.
-  const auth = getAuth(app);
+  const auth = getAuth(activeApp);
   let userId = auth.currentUser?.uid ?? null;
   if (!userId) {
     try {
@@ -68,11 +84,18 @@ export async function createFirebaseBackend() {
   void (async () => {
     try {
       const { getAnalytics, isSupported } = await import('firebase/analytics');
-      if (await isSupported()) getAnalytics(app);
+      if (await isSupported()) getAnalytics(activeApp);
     } catch {
       // Analytics is best-effort only.
     }
   })();
+
+  // Best-effort stale-room cleanup (legacy/orphan rooms). Runs on startup and
+  // periodically; deletions are still enforced by RTDB rules.
+  void sweepStaleRooms().catch(() => {});
+  setInterval(() => {
+    void sweepStaleRooms().catch(() => {});
+  }, 60_000).unref?.();
 
   let clockOffset = 0;
   onValue(
@@ -89,6 +112,66 @@ export async function createFirebaseBackend() {
     return Date.now() + clockOffset;
   }
 
+  function winnersArray(room, round = room?.round) {
+    const winners = room?.roundWinners?.[round] ?? room?.roundWinners?.[String(round)];
+    if (Array.isArray(winners)) return winners.filter(Boolean);
+    if (winners && typeof winners === 'object') return Object.values(winners).filter(Boolean);
+    return [];
+  }
+
+  function hasWinner(room, playerId, round = room?.round) {
+    return winnersArray(room, round).some((winner) => winner?.playerId === playerId);
+  }
+
+  function claimWindowOpen(room) {
+    const win = room?.claimWindow;
+    if (!win || typeof win !== 'object') return false;
+    const closesAt = Number(win.closesAt);
+    return Number.isFinite(closesAt) && closesAt > serverNow() && win.status !== 'closed';
+  }
+
+  function claimWindowExpired(room) {
+    const win = room?.claimWindow;
+    if (!win || typeof win !== 'object' || win.status === 'closed') return false;
+    const closesAt = Number(win.closesAt);
+    return Number.isFinite(closesAt) && closesAt <= serverNow();
+  }
+
+  function isLateClaimant(room, playerId, round = room?.round) {
+    return Boolean(room?.roundLateClaims?.[round]?.[playerId]);
+  }
+
+  function lateClaimUpdates(room, round, timestamp) {
+    const updates = {};
+    for (const [playerId, player] of Object.entries(room?.players ?? {})) {
+      if (!player || typeof player !== 'object') continue;
+      if (hasWinner(room, playerId, round)) continue;
+      const validation = validateClaim({
+        card: player.card,
+        marks: player.marks,
+        drawn: room.drawn,
+        round,
+        mode: room.mode,
+        pattern: room.pattern,
+      });
+      if (validation.valid) {
+        updates[`roundLateClaims/${round}/${playerId}`] = { at: timestamp };
+      }
+    }
+    return updates;
+  }
+
+  function activePlayerCount(room) {
+    return Object.values(room?.players ?? {}).filter((p) => p && typeof p === 'object').length;
+  }
+
+  function requiredWinners(room) {
+    const active = activePlayerCount(room);
+    if (active <= 0) return 1;
+    return Math.max(1, Math.min(MIN_WINNERS_PER_ROUND, active));
+  }
+
+
   function roomRef(roomCode) {
     return ref(db, `rooms/${roomCode}`);
   }
@@ -104,21 +187,35 @@ export async function createFirebaseBackend() {
    * transaction below remains the real guard against exceeding the cap.
    */
   async function sweepStaleRooms() {
-    let index;
-    try {
-      index = await getPath('activeRooms');
-    } catch {
-      return;
-    }
-    if (!index || typeof index !== 'object') return;
+    const nowMs = serverNow();
+    const [index, rooms] = await Promise.all([
+      getPath('activeRooms').catch(() => null),
+      getPath('rooms').catch(() => null),
+    ]);
 
-    for (const [roomCode, present] of Object.entries(index)) {
-      if (!present) {
+    const indexEntries = index && typeof index === 'object' ? Object.entries(index) : [];
+    const roomEntries = rooms && typeof rooms === 'object' ? Object.entries(rooms) : [];
+    const codes = new Set([...indexEntries.map(([code]) => code), ...roomEntries.map(([code]) => code)]);
+
+    for (const roomCode of codes) {
+      const indexValue = index && typeof index === 'object' ? index[roomCode] : null;
+      const room = rooms && typeof rooms === 'object' ? rooms[roomCode] : await getPath(`rooms/${roomCode}`).catch(() => null);
+
+      if (indexValue && !room) {
+        // Orphaned active index entry.
         await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
         continue;
       }
-      const room = await getPath(`rooms/${roomCode}`).catch(() => null);
-      if (!room || isRoomStale(room, serverNow(), HOST_GRACE_MS)) {
+
+      if (!room) {
+        if (indexValue !== undefined) {
+          await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+        }
+        continue;
+      }
+
+      if (isRoomStale(room, nowMs, HOST_GRACE_MS)) {
+        // Stale/legacy rooms are cleaned up automatically after the grace window.
         await removeAt(roomRef(roomCode)).catch(() => {});
         await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
       }
@@ -309,6 +406,44 @@ export async function createFirebaseBackend() {
   }
 
   async function removePlayer(roomCode, playerId, reason = 'host') {
+    const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
+    const isSelf = Boolean(playerId && userId && playerId === userId);
+
+    // Self-removal must use per-path writes allowed by RTDB rules (players
+    // cannot transact the whole room). Host/kick removal uses a room transaction.
+    if (isSelf && safeReason !== 'host') {
+      const room = await getPath(`rooms/${roomCode}`);
+      if (!room) return { ok: true, removed: false, reason: 'missing-room' };
+      const wasPlayer = Boolean(room.players?.[playerId]);
+      const wasWaitlisted = Boolean(room.waitlist?.[playerId]);
+      if (!wasPlayer && !wasWaitlisted) return { ok: true, removed: false };
+
+      if (wasPlayer && (room.claim?.playerId === playerId || room.claimRequests?.[playerId])) {
+        return { ok: false, error: 'pending-claim', removed: false };
+      }
+      if (
+        wasPlayer &&
+        claimWindowOpen(room) &&
+        Number(room.claimWindow?.round) === Number(room.round) &&
+        hasWinner(room, playerId, room.round)
+      ) {
+        return { ok: false, error: 'accepted-winner', removed: false };
+      }
+
+      if (wasPlayer) {
+        await removeAt(ref(db, `rooms/${roomCode}/players/${playerId}`));
+        // Keep playerCount in sync (playerCount is writable by any auth user).
+        await runTransaction(ref(db, `rooms/${roomCode}/playerCount`), (current) => {
+          const next = Number(current ?? 0) - 1;
+          return Number.isFinite(next) ? Math.max(0, next) : 0;
+        }).catch(() => {});
+      }
+      if (wasWaitlisted) {
+        await removeAt(ref(db, `rooms/${roomCode}/waitlist/${playerId}`)).catch(() => {});
+      }
+      return { ok: true, removed: true };
+    }
+
     const result = { ok: true, removed: false };
     await runTransaction(roomRef(roomCode), (current) => {
       if (!current) {
@@ -321,15 +456,27 @@ export async function createFirebaseBackend() {
         result.removed = false;
         return current;
       }
-      // Refuse to remove the player who holds the pending BINGO claim.
-      if (wasPlayer && current.claim?.playerId === playerId) {
+      // Refuse to remove a player with a pending request or an accepted win
+      // while the claim window is open.
+      const windowOpen = claimWindowOpen(current);
+      if (wasPlayer && (current.claim?.playerId === playerId || current.claimRequests?.[playerId])) {
         result.ok = false;
         result.error = 'pending-claim';
         result.removed = false;
         return; // abort
       }
+      if (
+        wasPlayer &&
+        windowOpen &&
+        Number(current.claimWindow?.round) === Number(current.round) &&
+        hasWinner(current, playerId, current.round)
+      ) {
+        result.ok = false;
+        result.error = 'accepted-winner';
+        result.removed = false;
+        return; // abort
+      }
 
-      const safeReason = ['left', 'inactive', 'host'].includes(reason) ? reason : 'host';
       const room = { ...current };
       if (wasPlayer) {
         const players = { ...(current.players ?? {}) };
@@ -364,14 +511,21 @@ export async function createFirebaseBackend() {
     return { ok: true };
   }
   async function claimRound(roomCode, playerId, round) {
-    // Players cannot write room status/timer under the rules. They only post a
-    // claim; the host validates it and owns the status transition. Full
-    // cheat-proofing of that validation needs a Cloud Function.
-    const room = await getPath(`rooms/${roomCode}`);
+    const roomCodeNorm = roomCode;
+    const room = await getPath(`rooms/${roomCodeNorm}`);
     if (!room) return { ok: false, error: 'missing' };
-    if (room.claim) return { ok: false, error: 'taken' };
-    if (room.status !== 'playing') return { ok: false, error: 'not-playing' };
-    if (Number(room.round) !== Number(round)) return { ok: false, error: 'round' };
+    const roundNum = Number(room.round);
+    if (Number(round) !== roundNum) return { ok: false, error: 'round' };
+    const mode = normalizeMode(room.mode);
+    const multiWinnerMode = mode !== 'classic';
+
+    if (claimWindowExpired(room) && Number(room.claimWindow?.round) === roundNum) {
+      return { ok: false, error: 'late' };
+    }
+    if (room.status !== 'playing' && !claimWindowOpen(room)) return { ok: false, error: 'not-playing' };
+    if (room.status === 'paused') return { ok: false, error: 'paused' };
+    if (hasWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
+    if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
 
     const player = room.players?.[playerId];
     if (!player) return { ok: false, error: 'player' };
@@ -380,40 +534,167 @@ export async function createFirebaseBackend() {
       card: player.card,
       marks: player.marks,
       drawn: room.drawn,
-      round: room.round,
+      round: roundNum,
       mode: room.mode,
       pattern: room.pattern,
     });
-    if (!validation.valid) {
-      return { ok: false, error: validation.reason || 'invalid' };
+    if (!validation.valid) return { ok: false, error: validation.reason || 'invalid' };
+
+    // Classic keeps old behavior for now: first valid claim wins immediately.
+    if (!multiWinnerMode) {
+      if (room.claim || winnersArray(room, roundNum).length > 0) {
+        return { ok: false, error: 'taken' };
+      }
+      const claimedAt = serverNow();
+      const winner = {
+        playerId,
+        name: normalizeName(player.name) || 'Player',
+        round: roundNum,
+        claimedAt,
+      };
+      const finished = isGameComplete({ mode, round: roundNum });
+      await updateAt(ref(db, `rooms/${roomCodeNorm}`), {
+        autoRunning: false,
+        claim: winner,
+        claimWindow: null,
+        claimRequests: null,
+        [`roundWinners/${roundNum}/${playerId}`]: winner,
+        status: finished ? 'finished' : 'roundOver',
+        finishedAt: finished ? claimedAt : (room.finishedAt ?? null),
+        pausedAt: null,
+        'timer/nextDrawAt': null,
+        'timer/pausedRemainingMs': 0,
+      });
+      return { ok: true, winner, finalized: true };
     }
 
-    const claim = {
+    const request = {
       playerId,
       name: normalizeName(player.name),
-      round: Number(room.round),
-      claimedAt: serverNow(),
+      round: roundNum,
+      requestedAt: serverNow(),
       wasAutoRunning: room.autoRunning === true,
     };
+    await setAt(ref(db, `rooms/${roomCodeNorm}/claimRequests/${playerId}`), request);
+    return { ok: true, request };
+  }
 
-    let failure = null;
-    const result = await runTransaction(
-      ref(db, `rooms/${roomCode}/claim`),
-      (current) => {
-        if (current) {
-          failure = 'taken';
-          return;
-        }
-        return claim;
-      },
-      { applyLocally: false },
-    );
+  async function acceptClaimRequest(roomCode, playerId) {
+    const roomCodeNorm = roomCode;
+    const room = await getPath(`rooms/${roomCodeNorm}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (normalizeMode(room.mode) === 'classic') return { ok: false, error: 'classic-mode' };
+    const request = room.claimRequests?.[playerId];
+    if (!request) return { ok: false, error: 'request' };
+    const roundNum = Number(room.round);
+    if (Number(request.round) !== roundNum) return { ok: false, error: 'round' };
+    if (hasWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
+    if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
+    if (claimWindowExpired(room) && Number(room.claimWindow?.round) === roundNum) {
+      await removeAt(ref(db, `rooms/${roomCodeNorm}/claimRequests/${playerId}`)).catch(() => {});
+      return { ok: false, error: 'late' };
+    }
+    const player = room.players?.[playerId];
+    if (!player) return { ok: false, error: 'player' };
 
-    if (result.committed) return { ok: true, claim };
-    return { ok: false, error: failure ?? 'failed' };
+    const validation = validateClaim({
+      card: player.card,
+      marks: player.marks,
+      drawn: room.drawn,
+      round: roundNum,
+      mode: room.mode,
+      pattern: room.pattern,
+    });
+    if (!validation.valid) return { ok: false, error: validation.reason || 'invalid' };
+
+    const existing = claimWindowOpen(room) ? room.claimWindow : null;
+    const nowMs = serverNow();
+    const claimWindow = {
+      round: roundNum,
+      openedAt: existing?.openedAt ?? nowMs,
+      closesAt: existing?.closesAt ?? (nowMs + CLAIM_WINDOW_MS),
+      status: 'open',
+      wasAutoRunning: existing
+        ? existing.wasAutoRunning === true
+        : request.wasAutoRunning === true,
+    };
+    const winner = {
+      playerId,
+      name: normalizeName(player.name) || normalizeName(request.name) || 'Player',
+      round: roundNum,
+      claimedAt: nowMs,
+    };
+    await updateAt(ref(db, `rooms/${roomCodeNorm}`), {
+      autoRunning: false,
+      claim: null,
+      claimWindow,
+      [`claimRequests/${playerId}`]: null,
+      [`roundWinners/${roundNum}/${playerId}`]: winner,
+      'timer/nextDrawAt': null,
+      'timer/pausedRemainingMs': 0,
+    });
+    return { ok: true, winner, claimWindow };
+  }
+
+  async function rejectClaimRequest(roomCode, playerId) {
+    await removeAt(ref(db, `rooms/${roomCode}/claimRequests/${playerId}`));
+    return { ok: true };
+  }
+
+  async function closeClaimWindow(roomCode) {
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    if (normalizeMode(room.mode) === 'classic') {
+      // Classic has no multi-winner claim window.
+      if (room.claimWindow || room.claimRequests) {
+        await updateAt(ref(db, `rooms/${roomCode}`), { claimWindow: null, claimRequests: null }).catch(() => {});
+      }
+      return { ok: false, error: 'classic-mode' };
+    }
+    const win = room.claimWindow;
+    if (!win || typeof win !== 'object' || win.status === 'closed') {
+      return { ok: false, error: 'no-window' };
+    }
+    const roundNum = Number(win.round ?? room.round);
+    const winners = winnersArray(room, roundNum);
+    const need = requiredWinners(room);
+    const enough = winners.length >= need;
+    const allEligibleWon = winners.length >= activePlayerCount(room);
+    const finished = enough && isGameComplete({ mode: room.mode, round: roundNum });
+    const nowMs = serverNow();
+    const patch = {
+      ...lateClaimUpdates(room, roundNum, nowMs),
+      claimWindow: null,
+      claim: null,
+      claimRequests: null,
+      status: enough ? (finished ? 'finished' : 'roundOver') : 'playing',
+      autoRunning: false,
+      finishedAt: enough && finished ? nowMs : (room.finishedAt ?? null),
+      pausedAt: null,
+      'timer/nextDrawAt': null,
+      'timer/pausedRemainingMs': 0,
+    };
+    if (!enough) {
+      const autoRunning = win.wasAutoRunning === true && room.drawMode === 'auto';
+      patch.autoRunning = autoRunning;
+      if (autoRunning) {
+        const seconds = clampIntervalSec(room.timer?.intervalSec);
+        patch['timer/lastDrawAt'] = nowMs;
+        patch['timer/nextDrawAt'] = nowMs + seconds * 1000;
+      }
+      if (allEligibleWon && !finished) {
+        patch.status = 'roundOver';
+        patch.autoRunning = false;
+      }
+    }
+    await updateAt(ref(db, `rooms/${roomCode}`), patch);
+    return { ok: true, finalized: enough || (allEligibleWon && !finished), winners, required: need, status: patch.status };
   }
 
   async function createRoom(roomCode, hostId, initialState) {
+    const authHostId = auth.currentUser?.uid ?? userId;
+    if (!authHostId) return { ok: false, error: 'auth' };
+    hostId = authHostId;
     await sweepStaleRooms();
 
     const existingRoom = await getPath(`rooms/${roomCode}`).catch(() => null);
@@ -454,6 +735,7 @@ export async function createFirebaseBackend() {
     const room = {
       ...(initialState ?? {}),
       hostId,
+      hostAuthUid: authHostId,
       hostDisconnectedAt: null,
       hostLastSeenAt: serverNow(),
     };
@@ -482,7 +764,11 @@ export async function createFirebaseBackend() {
           failure = 'not-playing';
           return;
         }
-        if (current.claim) {
+        if (claimWindowOpen(current) || claimWindowExpired(current)) {
+          failure = 'claim-window';
+          return;
+        }
+        if (normalizeMode(current.mode) === 'classic' && current.claim) {
           failure = 'claimed';
           return;
         }
@@ -509,6 +795,7 @@ export async function createFirebaseBackend() {
           drawn: nextDrawn,
           current: { letter: numberToLetter(number), number },
           autoRunning,
+          ...(current.startedAt == null ? { startedAt: timestamp } : {}),
           timer: {
             ...(current.timer ?? {}),
             intervalSec: seconds,
@@ -542,7 +829,11 @@ export async function createFirebaseBackend() {
           failure = 'not-auto';
           return;
         }
-        if (current.claim) {
+        if (claimWindowOpen(current) || claimWindowExpired(current)) {
+          failure = 'claim-window';
+          return;
+        }
+        if (normalizeMode(current.mode) === 'classic' && current.claim) {
           failure = 'claimed';
           return;
         }
@@ -566,6 +857,7 @@ export async function createFirebaseBackend() {
           drawn: nextDrawn,
           current: { letter: numberToLetter(number), number },
           autoRunning,
+          ...(current.startedAt == null ? { startedAt: timestamp } : {}),
           timer: {
             ...(current.timer ?? {}),
             intervalSec: seconds,
@@ -638,8 +930,12 @@ export async function createFirebaseBackend() {
           mode: normalizedMode,
           pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
           claim: null,
+          claimWindow: null,
+          claimRequests: null,
+          roundWinners: {},
+          roundLateClaims: {},
           autoRunning: false,
-          startedAt: serverNow(),
+          startedAt: null,
           pausedAt: null,
           pausedTotalMs: 0,
           finishedAt: null,
@@ -676,7 +972,11 @@ export async function createFirebaseBackend() {
           failure = 'not-ready';
           return;
         }
-        if (!current.roundWinners?.[current.round]) {
+        if (claimWindowOpen(current)) {
+          failure = 'claim-window';
+          return;
+        }
+        if (winnersArray(current, current.round).length < requiredWinners(current)) {
           failure = 'winner';
           return;
         }
@@ -700,6 +1000,7 @@ export async function createFirebaseBackend() {
 
         const autoRunning = isAuto && nextDrawn.length < ALL_NUMBERS;
         const timestamp = serverNow();
+        const firstDraw = nextDrawn.length > drawn.length;
         nextRound = Number(current.round) + 1;
         return {
           ...current,
@@ -708,12 +1009,14 @@ export async function createFirebaseBackend() {
           round: nextRound,
           status: 'playing',
           claim: null,
+          claimWindow: null,
+          claimRequests: null,
+          startedAt: current.startedAt == null && firstDraw ? timestamp : current.startedAt ?? null,
           autoRunning,
           timer: {
             ...(current.timer ?? {}),
             intervalSec: seconds,
-            lastDrawAt:
-              nextDrawn.length > drawn.length ? timestamp : current.timer?.lastDrawAt ?? null,
+            lastDrawAt: firstDraw ? timestamp : current.timer?.lastDrawAt ?? null,
             pausedRemainingMs: 0,
             nextDrawAt: autoRunning ? timestamp + seconds * 1000 : null,
           },
@@ -729,6 +1032,8 @@ export async function createFirebaseBackend() {
   async function setPaused(roomCode, paused) {
     let failure = null;
     let nextStatus = null;
+    const before = await getPath(`rooms/${roomCode}`);
+    if (claimWindowOpen(before)) return { ok: false, error: 'claim-window' };
     const result = await runTransaction(
       roomRef(roomCode),
       (current) => {
@@ -827,137 +1132,22 @@ export async function createFirebaseBackend() {
     return { ok: false, error: failure ?? 'failed' };
   }
 
-  async function finalizeClaim(roomCode, claimKey) {
-    let failure = null;
-    let winner = null;
-    const result = await runTransaction(
-      roomRef(roomCode),
-      (current) => {
-        if (!current) {
-          failure = 'missing';
-          return;
-        }
-        const claim = current.claim;
-        if (!claim || getClaimKey(claim) !== claimKey) {
-          failure = 'claim';
-          return;
-        }
-
-        const round = Number(current.round);
-        if (current.roundWinners?.[round]) {
-          failure = 'already';
-          return;
-        }
-
-        const player = current.players?.[claim.playerId];
-        if (!player) {
-          failure = 'player';
-          return;
-        }
-
-        const validation = validateClaim({
-          card: player.card,
-          marks: player.marks,
-          drawn: current.drawn,
-          round,
-          mode: current.mode,
-          pattern: current.pattern,
-        });
-        if (!validation.valid) {
-          failure = validation.reason || 'invalid';
-          return;
-        }
-
-        winner = {
-          playerId: claim.playerId,
-          name: normalizeName(player.name) || normalizeName(claim.name) || 'Player',
-          round,
-          claimedAt: claim.claimedAt,
-        };
-        const finished = isGameComplete({ mode: current.mode, round });
-
-        return {
-          ...current,
-          roundWinners: {
-            ...(current.roundWinners ?? {}),
-            [String(round)]: winner,
-          },
-          status: finished ? 'finished' : 'roundOver',
-          autoRunning: false,
-          finishedAt: finished ? serverNow() : null,
-          timer: {
-            ...(current.timer ?? {}),
-            nextDrawAt: null,
-            pausedRemainingMs: 0,
-          },
-        };
-      },
-      { applyLocally: false },
-    );
-
-    if (result.committed) return { ok: true, winner };
-    return { ok: false, error: failure ?? 'failed' };
+  async function finalizeClaim(roomCode) {
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    return { ok: true, noop: true };
   }
 
-  async function rejectClaim(roomCode, claimKey, intervalSec) {
-    let failure = null;
-    const result = await runTransaction(
-      roomRef(roomCode),
-      (current) => {
-        if (!current) {
-          failure = 'missing';
-          return;
-        }
-        if (!current.claim || getClaimKey(current.claim) !== claimKey) {
-          failure = 'claim';
-          return;
-        }
-
-        const seconds = clampIntervalSec(intervalSec);
-        const autoRunning =
-          current.drawMode === 'auto' && current.claim.wasAutoRunning === true;
-        const timestamp = serverNow();
-        return {
-          ...current,
-          claim: null,
-          status: 'playing',
-          autoRunning,
-          timer: {
-            ...(current.timer ?? {}),
-            intervalSec: seconds,
-            lastDrawAt: timestamp,
-            nextDrawAt: autoRunning ? timestamp + seconds * 1000 : null,
-            pausedRemainingMs: 0,
-          },
-        };
-      },
-      { applyLocally: false },
-    );
-
-    if (result.committed) return { ok: true };
-    return { ok: false, error: failure ?? 'failed' };
+  async function rejectClaim(roomCode) {
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    return { ok: true, noop: true };
   }
 
-  async function clearClaim(roomCode, claimKey) {
-    let failure = null;
-    const result = await runTransaction(
-      roomRef(roomCode),
-      (current) => {
-        if (!current) {
-          failure = 'missing';
-          return;
-        }
-        if (!current.claim || getClaimKey(current.claim) !== claimKey) {
-          failure = 'claim';
-          return;
-        }
-        return { ...current, claim: null };
-      },
-      { applyLocally: false },
-    );
-
-    if (result.committed) return { ok: true };
-    return { ok: false, error: failure ?? 'failed' };
+  async function clearClaim(roomCode) {
+    const room = await getPath(`rooms/${roomCode}`);
+    if (!room) return { ok: false, error: 'missing' };
+    return { ok: true, noop: true };
   }
 
   async function restartGame(roomCode) {
@@ -1011,7 +1201,10 @@ export async function createFirebaseBackend() {
           drawn: [],
           current: null,
           claim: null,
-          roundWinners: null,
+          claimWindow: null,
+          claimRequests: null,
+          roundWinners: {},
+          roundLateClaims: {},
           autoRunning: false,
           startedAt: null,
           pausedAt: null,
@@ -1045,18 +1238,25 @@ export async function createFirebaseBackend() {
       ref(db, '.info/connected'),
       (snapshot) => {
         if (snapshot.val() !== true) return;
+        if (!presence || presence.roomCode !== roomCode || presence.closing) return;
         void (async () => {
           try {
+            if (!presence || presence.roomCode !== roomCode || presence.closing) return;
             // If the host vanishes without closing the room, mark when that
             // happened. Rooms with an old marker are swept after the shared
             // grace period. The activeRooms index is removed by that sweep (or
             // immediately by closeRoom), so a reconnect inside the grace
             // period keeps the room and its slot.
             await onDisconnect(disconnectedRef).set(serverTimestamp());
+            if (!presence || presence.roomCode !== roomCode || presence.closing) {
+              await onDisconnect(disconnectedRef).cancel().catch(() => {});
+              return;
+            }
 
             const current = await get(ref(db, `rooms/${roomCode}`));
             const room = current.val();
             if (!room) return;
+            if (!presence || presence.roomCode !== roomCode || presence.closing) return;
 
             const updates = { hostLastSeenAt: serverTimestamp() };
             if (
@@ -1078,11 +1278,12 @@ export async function createFirebaseBackend() {
       () => {},
     );
 
-    presence = { roomCode, disconnectedRef, heartbeatRef, unsubscribe };
+    presence = { roomCode, disconnectedRef, heartbeatRef, unsubscribe, closing: false };
   }
 
   function unregisterHostPresence() {
     if (!presence) return;
+    presence.closing = true;
     presence.unsubscribe();
     void onDisconnect(presence.disconnectedRef).cancel().catch(() => {});
     presence = null;
@@ -1092,14 +1293,21 @@ export async function createFirebaseBackend() {
     const snapshot = await get(roomRef(roomCode)).catch(() => null);
     const room = snapshot?.val();
     if (!room) return { ok: false, error: 'missing' };
-    if (hostId && room.hostId && room.hostId !== hostId) {
+    const ownerUid = room.hostAuthUid || room.hostId || null;
+    if (ownerUid && ownerUid !== userId) {
       return { ok: false, error: 'host' };
     }
 
-    await updateAt(roomRef(roomCode), {
+    const updates = {
       hostDisconnectedAt: null,
       hostLastSeenAt: serverNow(),
-    });
+    };
+    // Backfill hostAuthUid for rooms created before the field existed.
+    if (!room.hostAuthUid && room.hostId === userId) {
+      updates.hostAuthUid = userId;
+    }
+
+    await updateAt(roomRef(roomCode), updates);
     const indexSnapshot = await get(ref(db, `activeRooms/${roomCode}`));
     if (indexSnapshot.val() !== true) {
       await setAt(ref(db, `activeRooms/${roomCode}`), true);
@@ -1108,9 +1316,113 @@ export async function createFirebaseBackend() {
   }
 
   async function closeRoom(roomCode) {
+    const disconnectedRef = ref(db, `rooms/${roomCode}/hostDisconnectedAt`);
+
+    // Stop local presence handlers first so they can't write after close.
     unregisterHostPresence();
-    await removeAt(roomRef(roomCode));
-    await removeAt(ref(db, `activeRooms/${roomCode}`)).catch(() => {});
+
+    // Cancel server-side onDisconnect BEFORE deleting the room. Otherwise a
+    // page navigation/disconnect can fire the pending onDisconnect and recreate
+    // rooms/<code> (leaving an orphan room with activeRooms already removed).
+    try {
+      await onDisconnect(disconnectedRef).cancel();
+    } catch (error) {
+      console.warn('[firebase] closeRoom: onDisconnect cancel failed', error);
+    }
+
+    const removeRoomOnce = async () => {
+      await removeAt(roomRef(roomCode));
+    };
+    const removeIndexOnce = async () => {
+      await removeAt(ref(db, `activeRooms/${roomCode}`));
+    };
+
+    const existing = await get(roomRef(roomCode)).catch(() => null);
+    const room = existing?.val?.() ?? null;
+    if (!room) {
+      await removeIndexOnce().catch(() => {});
+      return { ok: true, removed: false, reason: 'missing-room' };
+    }
+
+    const ownerUid = room?.hostAuthUid || room?.hostId || null;
+    const ownsRoom = !ownerUid || ownerUid === userId;
+
+    let roomDeleted = false;
+    let roomDeleteError = null;
+    try {
+      await removeRoomOnce();
+      roomDeleted = true;
+    } catch (error) {
+      roomDeleteError = error;
+      console.warn('[firebase] closeRoom: room delete failed', error);
+    }
+
+    if (roomDeleted) {
+      try {
+        await removeIndexOnce();
+      } catch (error) {
+        console.warn('[firebase] closeRoom: activeRooms delete failed', error);
+      }
+    }
+
+    // Defensive cleanup: an in-flight presence/heartbeat may have recreated
+    // records during the close window. Cancel onDisconnect again, then delete
+    // the room again. Only remove activeRooms when the room is actually gone.
+    try { await onDisconnect(disconnectedRef).cancel(); } catch {}
+    if (!roomDeleted) {
+      try {
+        await removeRoomOnce();
+        roomDeleted = true;
+        roomDeleteError = null;
+      } catch (error) {
+        roomDeleteError = error;
+        console.warn('[firebase] closeRoom: room cleanup delete failed', error);
+      }
+    } else {
+      // Room was deleted once; make sure it did not come back.
+      try { await removeRoomOnce(); } catch {}
+    }
+    if (roomDeleted) {
+      try { await removeIndexOnce(); } catch (error) {
+        console.warn('[firebase] closeRoom: activeRooms cleanup delete failed', error);
+      }
+    }
+
+    if (!roomDeleted) {
+      const code = String(roomDeleteError?.code || roomDeleteError?.message || '').toUpperCase();
+      const permissionDenied = code.includes('PERMISSION_DENIED') || code.includes('PERMISSION DENIED');
+      if (permissionDenied) {
+        // Legacy/unowned room: if it's already stale, the normal stale-delete
+        // rule/sweep can remove it. Try stale cleanup once (best effort).
+        try {
+          const staleCleanup = await cleanupAbandonedRoom(roomCode);
+          if (staleCleanup?.ok) {
+            return { ok: true, removed: true, staleCleanup: true };
+          }
+        } catch {}
+
+        // Do NOT remove activeRooms here; that would orphan the room record.
+        return {
+          ok: false,
+          error: 'permission-denied',
+          ownsRoom,
+          ownerUid: ownerUid ?? null,
+          currentUid: userId ?? null,
+        };
+      }
+
+      // Last resort for non-permission failures: mark closed so stale sweep can
+      // remove it later. (Permission-denied would fail this too.)
+      try {
+        await updateAt(roomRef(roomCode), {
+          status: 'closed',
+          closedAt: serverNow(),
+          hostDisconnectedAt: serverNow(),
+        });
+      } catch {}
+      return { ok: false, error: 'room-delete-failed' };
+    }
+
     return { ok: true };
   }
 
@@ -1198,6 +1510,9 @@ export async function createFirebaseBackend() {
     finalizeClaim,
     rejectClaim,
     clearClaim,
+    acceptClaimRequest,
+    rejectClaimRequest,
+    closeClaimWindow,
     closeRoom,
     cleanupAbandonedRoom,
     deleteSelfUser,

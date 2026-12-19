@@ -13,7 +13,7 @@
  * them. `USE_EMULATOR` is false for the deployed app; set it to true only
  * while running the local Realtime Database emulator.
  */
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import { getDatabase } from 'firebase/database';
 
 export const USE_EMULATOR = false;
@@ -39,5 +39,16 @@ export const firebaseConfig = {
   measurementId: pick('VITE_FIREBASE_MEASUREMENT_ID', undefined),
 };
 
-export const app = initializeApp(firebaseConfig);
+export const app =
+  getApps().find((item) => item.name === '[DEFAULT]') ?? initializeApp(firebaseConfig);
 export const db = getDatabase(app);
+
+// The player page uses a separate named Firebase app. Auth state is namespaced
+// by app name, so host and player tabs in the same browser no longer share one
+// anonymous uid. Without this, a player leaving deletes the shared account and
+// invalidates the host (RTDB permission_denied on every room write).
+const PLAYER_APP_NAME = 'player';
+export const playerApp =
+  getApps().find((item) => item.name === PLAYER_APP_NAME) ??
+  initializeApp(firebaseConfig, PLAYER_APP_NAME);
+export const playerDb = getDatabase(playerApp);

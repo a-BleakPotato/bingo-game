@@ -435,6 +435,26 @@ body.player-page::before {
   font-weight: 550;
 }
 
+.draw-countdown {
+  margin-top: 0.18rem;
+  color: #ffd1a8;
+  font-family: var(--display);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.player-draw-header.is-claim .draw-countdown {
+  color: rgba(255, 255, 255, 0.95);
+  animation: claim-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes claim-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+
 .player-round-row {
   display: flex;
   align-items: center;
@@ -861,6 +881,20 @@ body.player-page::before {
   background: var(--yellow);
 }
 
+.freeze-overlay[data-mode="claimWindow"] .freeze-icon {
+  background: rgba(255, 122, 89, 0.16);
+  border-color: rgba(255, 122, 89, 0.9);
+}
+
+.freeze-waiting {
+  margin-top: 0.85rem;
+  color: rgba(23, 26, 58, 0.62);
+  font-family: var(--display);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+
 .freeze-title {
   font-family: var(--display);
   font-size: clamp(1.9rem, 9vw, 3.25rem);
@@ -940,6 +974,15 @@ body.player-page::before {
 
 .summary-row.is-empty .summary-name {
   color: rgba(23, 26, 58, 0.3);
+}
+
+.summary-list.is-winners-only {
+  max-height: min(34vh, 240px);
+  overflow-y: auto;
+}
+
+.summary-row.is-winner {
+  justify-content: flex-start;
 }
 
 .freeze-confetti i {
