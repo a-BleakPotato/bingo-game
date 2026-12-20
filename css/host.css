@@ -231,15 +231,19 @@ body.host-page::before {
   overflow: visible;
 }
 .game-right .players-card.rail-card {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  min-height: 0;
 }
 .game-right .section-heading { flex: 0 0 auto; }
 .game-right .player-list {
-  flex: 1 1 auto;
-  min-height: 120px;
-  max-height: none;
+  flex: 0 0 auto;
+  height: clamp(180px, 24vh, 320px);
+  min-height: 180px;
+  max-height: clamp(180px, 24vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-.game-right .waitlist-block { flex: 0 0 auto; max-height: 38%; overflow: hidden; display: flex; flex-direction: column; }
+.game-right .waitlist-block { flex: 0 0 auto; max-height: 38%; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 .game-right .waitlist-list { max-height: min(24vh, 220px); overflow-y: auto; overscroll-behavior: contain; }
 .players-card-actions {
   flex: 0 0 auto;
@@ -1049,6 +1053,7 @@ body.host-page::before {
   min-height: 120px;
   max-height: min(42vh, 420px);
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   padding-right: 2px;
   scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
@@ -1945,6 +1950,12 @@ body.host-page::before {
 
   .player-list {
     max-height: 190px;
+  }
+
+  .game-right .player-list {
+    height: clamp(170px, 28vh, 260px);
+    min-height: 170px;
+    max-height: clamp(170px, 28vh, 260px);
   }
 }
 

@@ -259,6 +259,18 @@ async function syncServerClock() {
     }
 }
 
+function startClockSyncLoop() {
+    if (state.clockSyncTimer) return;
+    void syncServerClock();
+    setTimeout(() => {
+        void syncServerClock();
+    }, 1500);
+    state.clockSyncTimer = setInterval(() => {
+        if (document.hidden) return;
+        void syncServerClock();
+    }, 15000);
+}
+
 function waitlistPositionFor(waitlist, playerId) {
     const entries = Object.entries(waitlist ?? {})
         .filter(([, entry]) => entry && typeof entry === "object")
@@ -2003,7 +2015,7 @@ function renderClaimWindow(room, note) {
 
     dom.playerWaitingNote.hidden = false;
     dom.playerWaitingNote.textContent = alreadyWon
-        ? `Your BINGO is on the board — the window closes in ${note.seconds}s.`
+        ? `You've already called BINGO this round — the window closes in ${note.seconds}s.`
         : `Your card is a winner — call BINGO before the ${note.seconds}s window closes.`;
     state.playerLastClaimNote = note;
 }
@@ -2036,10 +2048,10 @@ function renderClaimWindowNotice(room) {
     const key = `${room?.gameNumber ?? 1}:${win.round}:${win.openedAt ?? ""}:${win.closesAt ?? ""}`;
     const alreadyWon = Boolean(room?.roundWinners?.[win.round]?.[state.playerId]);
     const noticeText = alreadyWon
-        ? `BINGO accepted! Waiting ${seconds}s for other players...`
+        ? `You've already called BINGO this round. Waiting ${seconds}s for the claim window...`
         : `A player called BINGO! ${seconds}s left to call yours.`;
     const toastText = alreadyWon
-        ? `Your BINGO was accepted! ${seconds}s left for others.`
+        ? `You've already called BINGO this round. ${seconds}s left in the claim window.`
         : `A player called BINGO! ${seconds}s left to call yours.`;
 
     showTopNotice(noticeText, { tone: "warning", key: "claim-window" });
@@ -2258,9 +2270,12 @@ async function callBingo() {
         }
 
         const acceptedNow = Boolean(claimResult.claimWindow || claimResult.winner?.playerId === state.playerId);
-        dom.playerLive.textContent = acceptedNow
-            ? "BINGO accepted! Waiting for the claim window to close."
-            : "BINGO sent! Waiting for the host to verify...";
+        const alreadyAccepted = Boolean(claimResult.winner?.playerId === state.playerId && !claimResult.claimWindow);
+        dom.playerLive.textContent = alreadyAccepted
+            ? "You've already called BINGO this round."
+            : acceptedNow
+              ? "BINGO accepted! Waiting for the claim window to close."
+              : "BINGO sent! Waiting for the host to verify...";
         // The sticky claim-window toast already shows acceptance + countdown,
         // so don't replace it with a short-lived success toast here.
         if (!acceptedNow) {
@@ -2721,7 +2736,7 @@ async function init() {
 
     // Re-read after auth so the Firebase anonymous uid becomes the player key.
     state.playerId = getPlayerId();
-    void syncServerClock();
+    startClockSyncLoop();
 
     const requestedCode = normalizeRoomCode(
         new URLSearchParams(window.location.search).get("room"),

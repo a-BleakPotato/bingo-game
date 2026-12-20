@@ -90,6 +90,7 @@ const dom = {
     drawBtn: $("drawBtn"),
     startAutoBtn: $("startAutoBtn"),
     pauseBtn: $("pauseBtn"),
+    intervalControl: $("intervalControl"),
     intervalRange: $("intervalRange"),
     intervalValue: $("intervalValue"),
     intervalHint: $("intervalHint"),
@@ -291,6 +292,18 @@ async function syncServerClock() {
     } catch {
         // Keep the last offset; the backend still owns the real timestamps.
     }
+}
+
+function startClockSyncLoop() {
+    if (state.clockSyncTimer) return;
+    void syncServerClock();
+    setTimeout(() => {
+        void syncServerClock();
+    }, 1500);
+    state.clockSyncTimer = setInterval(() => {
+        if (document.hidden) return;
+        void syncServerClock();
+    }, 15000);
 }
 
 function formatRate(value) {
@@ -1485,6 +1498,9 @@ function renderControls(room) {
             button.setAttribute("aria-pressed", String(active));
             button.disabled = status === "finished" || state.fatal;
         });
+    if (dom.intervalControl) {
+        dom.intervalControl.hidden = drawMode === "manual";
+    }
 
     const serverInterval = clampIntervalSec(
         room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
@@ -1494,10 +1510,7 @@ function renderControls(room) {
     }
     dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
     dom.intervalRange.disabled = status === "finished" || state.fatal;
-    dom.intervalHint.textContent =
-        drawMode === "auto"
-            ? "The next ball drops when the timer ends."
-            : "Used when auto-draw is running. Manual mode has no timer.";
+    dom.intervalHint.textContent = "The next ball drops when the timer ends.";
 
     if (claimWindowOpen(room)) {
         const count = currentWinners(room).length;
@@ -2359,6 +2372,17 @@ async function closeHostClaimWindow() {
     if (!state.roomCode || state.closing || state.fatal) return;
     try {
         const result = await backend.closeClaimWindow(state.roomCode);
+        if (!result?.ok && result?.error !== "no-window") {
+            const win = state.room?.claimWindow;
+            if (win && typeof win === "object" && win.status !== "closed") {
+                clearTimeout(state.claimWindowTimer);
+                state.claimWindowTimer = setTimeout(() => {
+                    state.claimWindowTimer = null;
+                    void closeHostClaimWindow();
+                }, 1500);
+            }
+            return;
+        }
         if (!result?.ok || result.error === "no-window") return;
         const names = (result.winners ?? [])
             .map((winner) => winner?.name)
@@ -2371,6 +2395,14 @@ async function closeHostClaimWindow() {
             "Could not close the claim window. Trying again shortly.",
             "error",
         );
+        const win = state.room?.claimWindow;
+        if (win && typeof win === "object" && win.status !== "closed") {
+            clearTimeout(state.claimWindowTimer);
+            state.claimWindowTimer = setTimeout(() => {
+                state.claimWindowTimer = null;
+                void closeHostClaimWindow();
+            }, 1500);
+        }
     }
 }
 
@@ -2976,6 +3008,7 @@ async function init() {
         // Firebase identities come from auth, so resolve the host id only after
         // the backend (and its anonymous sign-in) is ready.
         state.hostId = getHostId();
+        startClockSyncLoop();
         if (backend?.name === "firebase") {
             void backend.sweepStaleRooms?.().catch(() => {});
         }

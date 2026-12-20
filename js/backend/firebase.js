@@ -98,18 +98,41 @@ export async function createFirebaseBackend(role = 'host') {
   }, 60_000).unref?.();
 
   let clockOffset = 0;
+  let clockOffsetReady = false;
+  let resolveClockOffsetReady;
+  const clockOffsetReadyPromise = new Promise((resolve) => {
+    resolveClockOffsetReady = resolve;
+  });
+  const markClockOffsetReady = () => {
+    if (clockOffsetReady) return;
+    clockOffsetReady = true;
+    resolveClockOffsetReady();
+  };
   onValue(
     ref(db, '.info/serverTimeOffset'),
     (snapshot) => {
       clockOffset = Number(snapshot.val()) || 0;
+      markClockOffsetReady();
     },
-    () => {},
+    () => {
+      markClockOffsetReady();
+    },
   );
 
   let presence = null;
 
   function serverNow() {
     return Date.now() + clockOffset;
+  }
+
+  async function serverTime() {
+    if (!clockOffsetReady) {
+      await Promise.race([
+        clockOffsetReadyPromise,
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
+    return serverNow();
   }
 
   function winnersArray(room, round = room?.round) {
@@ -1473,7 +1496,7 @@ export async function createFirebaseBackend(role = 'host') {
         () => {},
       );
     },
-    serverTime: async () => serverNow(),
+    serverTime,
     onStatus,
     registerHostPresence,
     heartbeatHost,
