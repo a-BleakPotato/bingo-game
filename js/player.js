@@ -928,7 +928,27 @@ function handleRoomSnapshot(room) {
         announceBallFromRoom(room);
         announceWinsFromRoom(room);
     } else {
-        if (
+        const waitEntry = room.waitlist?.[state.playerId];
+        if (waitEntry && typeof waitEntry === "object") {
+            // Still on the waitlist: keep the waitlist screen live. Do this
+            // before the "removed" branch so normal room snapshots don't kick.
+            if (state.screen === "waitlist") {
+                state.joined = false;
+                state.waitlisted = true;
+                state.waitlistPosition = waitlistPositionFor(room.waitlist, state.playerId);
+                dom.waitlistPosition.textContent = `#${state.waitlistPosition}`;
+                dom.waitlistNote.textContent =
+                    room.status === "lobby"
+                        ? "Keep this page open. A seat opens up as soon as someone leaves."
+                        : "The game is running. You’ll be seated automatically when the room returns to the lobby.";
+            } else {
+                state.joined = false;
+                state.waitlisted = false;
+                showWaitlistScreen({
+                    position: waitlistPositionFor(room.waitlist, state.playerId),
+                });
+            }
+        } else if (
             state.joined ||
             state.waitlisted ||
             state.screen === "game" ||
@@ -940,25 +960,6 @@ function handleRoomSnapshot(room) {
                 buttonLabel: "Back to home",
             });
             return;
-        }
-
-        const waitEntry = room.waitlist?.[state.playerId];
-        if (waitEntry && typeof waitEntry === "object") {
-            if (state.playerId) {
-                if (!state.inactivityTick) startInactivityWatch();
-            }
-            const position = waitlistPositionFor(room.waitlist, state.playerId);
-            if (state.screen === "waitlist") {
-                state.waitlisted = true;
-                state.waitlistPosition = position;
-                dom.waitlistPosition.textContent = `#${position}`;
-                dom.waitlistNote.textContent =
-                    room.status === "lobby"
-                        ? "Keep this page open. A seat opens up as soon as someone leaves."
-                        : "The game is running. You’ll be seated automatically when the room returns to the lobby.";
-            } else {
-                showWaitlistScreen({ position });
-            }
         } else if (room.status === "lobby") {
             state.waitlisted = false;
             if (state.screen !== "name") {
@@ -987,12 +988,6 @@ function handleRoomSnapshot(room) {
                     "This game is in progress. Join the waitlist to get in when the next game starts (if a seat is open).",
                 );
             }
-        } else if (state.screen === "waitlist") {
-            state.waitlisted = false;
-            showCodeScreen({
-                message:
-                    "You’ve left the waitlist. Ask the host for a room with an open seat.",
-            });
         } else {
             showCodeScreen({
                 message:
@@ -1439,12 +1434,8 @@ function renderDrawHeader(room) {
     const windowActive =
         windowOpen && Number(win.round) === Number(room.round);
 
-    // Draw countdown / claim-window timer.
-    const autoRunning = room.drawMode === "auto" && room.autoRunning === true;
-    const draws = room.timer?.nextDrawAt
-        ? Number(room.timer.nextDrawAt)
-        : null;
-
+    // Only the claim window gets a player-facing countdown. The auto-draw
+    // countdown was removed because it drifted from the host's interval.
     if (windowActive) {
         dom.drawCountdown.hidden = false;
         const closesAt = Number(win.closesAt);
@@ -1452,18 +1443,6 @@ function renderDrawHeader(room) {
             ? Math.max(0, Math.ceil((closesAt - serverNow()) / 1000))
             : 0;
         dom.drawCountdown.textContent = seconds > 0 ? `${seconds}s` : "Now";
-        dom.drawCountdown.classList.remove("is-expired");
-        if (seconds <= 0) dom.drawCountdown.classList.add("is-expired");
-    } else if (
-        autoRunning &&
-        Number.isFinite(draws) &&
-        draws > 0 &&
-        room.status === "playing"
-    ) {
-        dom.drawCountdown.hidden = false;
-        const seconds = Math.max(0, Math.ceil((draws - serverNow()) / 1000));
-        dom.drawCountdown.textContent =
-            seconds > 0 ? `${seconds}s` : "Now";
         dom.drawCountdown.classList.remove("is-expired");
         if (seconds <= 0) dom.drawCountdown.classList.add("is-expired");
     } else {
@@ -1813,7 +1792,7 @@ function announceWinsFromRoom(room) {
     const decisions = collectNewWinAnnouncements(room, state.winSpeechTracker);
     for (const d of decisions) {
         if (!d.announce) continue;
-        speakText(winAnnouncementText(d.name), {
+        speakText(winAnnouncementText(), {
             kind: "win",
             priority: 2,
             meta: {
@@ -2454,37 +2433,14 @@ function setupSettingsSheet() {
 }
 
 function showRemovedScreen(reason = "left", opts = {}) {
-    const titleText = opts.title || (reason === "left" ? "You left the room" : "Removed from room");
-    const message = opts.message || removalMessage(reason);
-    stopInactivityWatch();
-    closeSettingsSheet({ restoreFocus: false });
-    hideInactivityPrompt(true);
-    try {
-        window.speechSynthesis?.cancel?.();
-    } catch {}
-    detachRoomListeners();
-    clearLocalRoomState(state.roomCode);
-    state.joined = false;
-    state.waitlisted = false;
-    state.roomCode = null;
-    showCodeScreen({ message: "" });
-    // Repurpose the code screen as a clear "left/removed" confirmation.
-    const card = dom.codeScreen?.querySelector(".screen-card");
-    const title = card?.querySelector("h1");
-    const subtitle = card?.querySelector(".screen-subtitle");
-    const eyebrow = card?.querySelector(".screen-eyebrow");
-    if (eyebrow) eyebrow.textContent = reason === "left" ? "Room exit" : "Room update";
-    if (title) title.textContent = titleText;
-    if (subtitle) subtitle.textContent = message;
-    if (dom.codeForm) dom.codeForm.hidden = true;
-    if (dom.codeError) { dom.codeError.textContent = ""; dom.codeError.hidden = true; }
-    const footnote = dom.codeScreen?.querySelector(".screen-footnote");
-    if (footnote) footnote.hidden = true;
-    const backLink = dom.codeScreen?.querySelector(".player-back-link");
-    if (backLink) {
-        backLink.textContent = opts.buttonLabel || "Back to home";
-        backLink.setAttribute("href", "./");
-    }
+    // A removed/left player never sees an intermediate "left/removed" page:
+    // go straight back to the landing page with the reason shown there.
+    leaveRoomLocally({
+        goLanding: true,
+        landingMessage: opts.message || removalMessage(reason),
+        removed: true,
+        removalReason: reason,
+    });
 }
 
 function canRunInactivity(room = state.room) {
@@ -2509,6 +2465,9 @@ function canRunInactivity(room = state.room) {
     const calledBingo = alreadyWon || state.bingoClaimedKey === roundKey;
     if (calledBingo) return false;
 
+    // Waitlisted players are only waiting for a seat; never auto-kick them.
+    if (state.waitlisted || state.screen === "waitlist") return false;
+
     if (
         dom.freezeOverlay &&
         dom.freezeOverlay.hidden === false &&
@@ -2520,11 +2479,7 @@ function canRunInactivity(room = state.room) {
     return Boolean(
         state.roomCode &&
         state.playerId &&
-        (state.joined ||
-            state.waitlisted ||
-            state.screen === "name" ||
-            state.screen === "waitlist" ||
-            state.screen === "game"),
+        (state.joined || state.screen === "name" || state.screen === "game"),
     );
 }
 

@@ -241,7 +241,6 @@ test('restartGame resets the room atomically, re-cards players, and promotes the
       current: { letter: 'B', number: 7 },
       claim: null,
       claimWindow: null,
-      roundLateClaims: {},
       roundWinners: { 3: { p0: { playerId: 'p0', name: 'Player 0', round: 3, claimedAt: 1 } } },
       startedAt: 10_000,
       pausedAt: 20_000,

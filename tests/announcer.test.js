@@ -154,10 +154,10 @@ test('createAnnouncer speaks calls, replaces previous speech, and persists setti
   announcer.destroy();
 });
 
-test('win announcement uses sanitized name and is spoken once per game+round', () => {
-  assert.equal(winAnnouncementText('  Maria  '), 'Bingo! Maria');
-  assert.equal(winAnnouncementText('@@@'), 'Bingo! Player');
-  assert.equal(winAnnouncementText('A very very long player name indeed').length <= 'Bingo! '.length + 18, true);
+test('win announcement speaks only BINGO! and is spoken once per game+round', () => {
+  assert.equal(winAnnouncementText('  Maria  '), 'BINGO!');
+  assert.equal(winAnnouncementText('@@@'), 'BINGO!');
+  assert.equal(winAnnouncementText(), 'BINGO!');
 
   const tracker = { primed: false, seen: new Set() };
   const room1 = { gameNumber: 1, roundWinners: { 1: { name: 'Maria' } } };
@@ -182,7 +182,7 @@ test('win announcement cancels in-flight ball and is not cut off by following ba
   assert.equal(announcer.getState().speaking, true);
   // win interrupts ball
   announcer.announceWin('Maria', { gameNumber: 1, round: 1 });
-  assert.equal(calls.spoken.at(-1).text, 'Bingo! Maria');
+  assert.equal(calls.spoken.at(-1).text, 'BINGO!');
   // following ball should not cut off active win
   const win = calls.spoken.at(-1);
   win.onstart();
@@ -217,7 +217,7 @@ test('a win in every mode/round speaks exactly once and never replays on reload'
       .filter((d) => d.announce);
     assert.deepEqual(decisions.map((d) => d.round), scenario.expect, scenario.name);
     for (const d of decisions) announcer.announceWin(d.name, { gameNumber: d.gameNumber, round: d.round });
-    const winCalls = calls.spoken.slice(before).filter((u) => String(u.text).startsWith('Bingo!'));
+    const winCalls = calls.spoken.slice(before).filter((u) => String(u.text) === 'BINGO!');
     assert.equal(winCalls.length, scenario.expect.length, scenario.name);
 
     // Re-render / same snapshot again => no replay.

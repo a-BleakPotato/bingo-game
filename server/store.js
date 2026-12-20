@@ -121,10 +121,6 @@ export function createStore({
     return isPlainObject(win) && win.status !== 'closed';
   }
 
-  function isLateClaimant(room, playerId, round = room?.round) {
-    return Boolean(room?.roundLateClaims?.[round]?.[playerId]);
-  }
-
   function normalizeWinner(playerId, player, round, claimedAt) {
     return {
       playerId,
@@ -138,31 +134,6 @@ export function createStore({
     return roundWinnerEntries(room, round)
       .map(([playerId, winner]) => normalizeWinner(playerId, winner, round, winner.claimedAt))
       .sort((a, b) => (a.claimedAt - b.claimedAt) || a.name.localeCompare(b.name) || a.playerId.localeCompare(b.playerId));
-  }
-
-  /**
-   * Players who already had a winning card when the window closed but did not
-   * call it forfeit that card. They can keep playing, but a claim submitted
-   * after the close is rejected instead of opening a second window for the
-   * same completed card.
-   */
-  function lateClaimUpdates(room, round, timestamp) {
-    const updates = {};
-    for (const [playerId, player] of activePlayerEntries(room)) {
-      if (hasAcceptedWinner(room, playerId, round)) continue;
-      const validation = validateClaim({
-        card: player.card,
-        marks: player.marks,
-        drawn: room.drawn,
-        round,
-        mode: room.mode,
-        pattern: room.pattern,
-      });
-      if (validation.valid) {
-        updates[`roundLateClaims/${round}/${playerId}`] = { at: timestamp };
-      }
-    }
-    return updates;
   }
 
   function clearClaimWindowTimer(roomCode) {
@@ -608,25 +579,30 @@ export function createStore({
   }
 
   function claimRound(roomCode, playerId, round) {
-    const room = readRaw(`rooms/${roomCode}`);
+    let room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
     const roundNum = Number(room.round);
     if (Number(round) !== roundNum) return { ok: false, error: 'round' };
     const mode = normalizeMode(room.mode);
     const multiWinnerMode = mode !== 'classic';
-    const window = activeClaimWindow(room);
-    if (window && Number(window.round) !== roundNum) return { ok: false, error: 'window-round' };
+
+    // If the previous window expired but hasn't been finalized yet, close it
+    // now so a valid late click can open a fresh window when play resumes.
     if (
       claimWindowPending(room) &&
-      !window &&
+      !claimWindowOpen(room) &&
       Number(room.claimWindow?.round) === roundNum
     ) {
-      return { ok: false, error: 'late' };
+      closeClaimWindow(roomCode);
+      room = readRaw(`rooms/${roomCode}`);
+      if (!room) return { ok: false, error: 'missing' };
     }
+
+    const window = activeClaimWindow(room);
+    if (window && Number(window.round) !== roundNum) return { ok: false, error: 'window-round' };
     if (room.status !== 'playing' && !window) return { ok: false, error: 'not-playing' };
     if (room.status === 'paused') return { ok: false, error: 'paused' };
     if (hasAcceptedWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
-    if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
 
     const player = room.players?.[playerId];
     if (!player) return { ok: false, error: 'player' };
@@ -807,7 +783,6 @@ export function createStore({
         claim: null,
         claimWindow: null,
         roundWinners: {},
-        roundLateClaims: {},
         autoRunning: false,
         startedAt: null,
         pausedAt: null,
@@ -838,7 +813,6 @@ export function createStore({
       claim: null,
       claimWindow: null,
       roundWinners: {},
-      roundLateClaims: {},
       removedPlayers: null,
       autoRunning: false,
       startedAt: null,
@@ -1068,16 +1042,16 @@ export function createStore({
       pausedAt: null,
       'timer/nextDrawAt': null,
       'timer/pausedRemainingMs': 0,
-      ...lateClaimUpdates(room, round, timestamp),
     };
 
     if (!enough) {
       const autoRunning = win.wasAutoRunning === true && room.drawMode === 'auto';
       updates.autoRunning = autoRunning;
       if (autoRunning) {
-        const seconds = clampIntervalSec(room.timer?.intervalSec);
+        // The 10s claim window already served as the wait: draw the next ball
+        // as soon as the window closes, then use the normal interval again.
         updates['timer/lastDrawAt'] = timestamp;
-        updates['timer/nextDrawAt'] = timestamp + seconds * 1000;
+        updates['timer/nextDrawAt'] = timestamp;
         updates['timer/pausedRemainingMs'] = 0;
       }
       // Keep roundWinners on the room so accepted winners remain visible.

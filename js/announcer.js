@@ -55,8 +55,9 @@ export function announcementText(letter, number) {
   return TEMPLATE(spokenLetter, number);
 }
 
-export function winAnnouncementText(name) {
-  return `Bingo! ${sanitizeSpeechName(name)}`;
+export function winAnnouncementText() {
+  // Multiple winners may share a round, so the announcer never speaks names.
+  return 'BINGO!';
 }
 
 export function makeWinKey(gameNumber, round) {
@@ -385,8 +386,8 @@ export function createAnnouncer(options = {}) {
     return speak(announcementText(letter, number), { kind: 'ball', priority: 1, meta: { letter, number } });
   }
 
-  function announceWin(name, meta = {}) {
-    return speak(winAnnouncementText(name), { kind: 'win', priority: 2, meta });
+  function announceWin(_name, meta = {}) {
+    return speak(winAnnouncementText(), { kind: 'win', priority: 2, meta });
   }
 
   function testVoice() {

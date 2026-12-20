@@ -117,7 +117,6 @@ const dom = {
     overlayTitle: $("overlayTitle"),
     overlayMessage: $("overlayMessage"),
     summaryList: $("summaryList"),
-    claimWindowNote: $("claimWindowNote"),
     claimWinnerList: $("claimWinnerList"),
     overlayPatternPreview: $("overlayPatternPreview"),
     overlayPatternGrid: $("overlayPatternGrid"),
@@ -177,7 +176,7 @@ const state = {
     processingClaimRequests: false,
     handledClaimRequestKeys: new Set(),
     claimWindowTimer: null,
-    claimWindowToastKey: '',
+    claimWindowToastKey: "",
     joinRenderedFor: null,
     qrToken: 0,
     closing: false,
@@ -582,7 +581,10 @@ function setupAnnouncer() {
         document.removeEventListener("pointerdown", unlockAnnouncer);
         document.removeEventListener("keydown", unlockAnnouncer);
     };
-    document.addEventListener("pointerdown", unlockAnnouncer, { passive: true, once: true });
+    document.addEventListener("pointerdown", unlockAnnouncer, {
+        passive: true,
+        once: true,
+    });
     document.addEventListener("keydown", unlockAnnouncer, { once: true });
 
     render(announcer.getState());
@@ -640,9 +642,12 @@ function showToast(message, tone = "info", opts = {}) {
     dom.hostToast.dataset.tone = tone;
     dom.hostToast.classList.add("is-visible");
     if (!sticky) {
-        state.toastTimer = setTimeout(() => {
-            dom.hostToast.classList.remove("is-visible");
-        }, Math.max(0, durationMs));
+        state.toastTimer = setTimeout(
+            () => {
+                dom.hostToast.classList.remove("is-visible");
+            },
+            Math.max(0, durationMs),
+        );
     } else {
         state.toastTimer = null;
     }
@@ -697,7 +702,13 @@ function startHostHeartbeat() {
 
     const interval = Math.max(1000, Math.floor(HOST_GRACE_MS / 3));
     state.heartbeatTimer = setInterval(() => {
-        if (!state.roomCode || state.closing || state.fatal || state.skipUnloadGuard) return;
+        if (
+            !state.roomCode ||
+            state.closing ||
+            state.fatal ||
+            state.skipUnloadGuard
+        )
+            return;
         void Promise.resolve(
             backend.heartbeatHost?.(state.roomCode, state.hostId),
         ).catch(() => {});
@@ -755,7 +766,6 @@ async function createRoom() {
             claimWindow: null,
             claimRequests: {},
             roundWinners: {},
-            roundLateClaims: {},
             waitlist: {},
             startedAt: null,
             pausedAt: null,
@@ -1115,9 +1125,13 @@ function renderRound(room) {
         return;
     }
 
-    dom.roundKicker.textContent = singleRound ? "Single-round game" : meta.kicker;
+    dom.roundKicker.textContent = singleRound
+        ? "Single-round game"
+        : meta.kicker;
     dom.roundName.textContent = roundName;
-    dom.roundDescription.textContent = singleRound ? modeMeta.description : meta.description;
+    dom.roundDescription.textContent = singleRound
+        ? modeMeta.description
+        : meta.description;
 }
 
 function renderPlayers(room) {
@@ -1145,7 +1159,7 @@ function renderPlayers(room) {
     if (dom.lobbyPlayerCount)
         dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
     if (dom.lobbyPlayerMeta)
-        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} ? ${seatsOpen} seats open`;
+        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} | ${seatsOpen} seats open`;
 
     const status = room.status;
     const canKickAll =
@@ -1324,7 +1338,7 @@ function renderCurrentBall(room) {
             : room.status === "roundOver"
               ? "The round is in the books."
               : `${ballNumber} of 75 called.`;
-    dom.currentBallNote.textContent = `${formatBall(current.number)} ? ${suffix}`;
+    dom.currentBallNote.textContent = `${suffix}`;
 }
 
 function renderHistory(room) {
@@ -1424,13 +1438,14 @@ function renderControls(room) {
         !state.fatal &&
         !state.closing;
     dom.startGameBtn.disabled = !canStartLobby;
-    dom.startGameBtn.title = status !== "lobby"
-        ? ""
-        : playerCount === 0
-          ? "Wait for at least one player to join."
-          : mode === "pattern" && pattern.length === 0
-            ? "Choose a pattern first."
-            : "";
+    dom.startGameBtn.title =
+        status !== "lobby"
+            ? ""
+            : playerCount === 0
+              ? "Wait for at least one player to join."
+              : mode === "pattern" && pattern.length === 0
+                ? "Choose a pattern first."
+                : "";
 
     dom.drawBtn.disabled = !controls.manualDrawEnabled;
     dom.drawBtn.title =
@@ -1568,7 +1583,6 @@ function hideOverlayExtras() {
     dom.summaryList.replaceChildren();
     dom.summaryList.classList.remove("is-winners-only");
     dom.summaryList.hidden = true;
-    dom.claimWindowNote.hidden = true;
     if (dom.claimWinnerList) {
         dom.claimWinnerList.hidden = true;
         dom.claimWinnerList.replaceChildren();
@@ -1599,14 +1613,13 @@ function renderOverlay(room) {
         dom.winnerOverlay.hidden = false;
         hideOverlayExtras();
         dom.overlayEyebrow.textContent = `${meta.name} claim window`;
-        dom.overlayTitle.textContent = names.length > 0
-            ? `BINGO called! ${seconds}s to claim`
-            : "BINGO claim window";
+        dom.overlayTitle.textContent =
+            names.length > 0
+                ? `BINGO called! ${seconds}s to claim`
+                : "BINGO claim window";
         dom.overlayMessage.textContent =
             "Drawing is paused. Other eligible players can still call BINGO.";
-        dom.claimWindowNote.hidden = false;
-        // Toast carries the countdown; the overlay intentionally has no winner list.
-        dom.claimWindowNote.textContent = `Window closes in ${seconds}s`;
+        // The centered title is the only timer on this overlay.
         return;
     }
 
@@ -1638,8 +1651,7 @@ function renderOverlay(room) {
             );
             dom.overlayEyebrow.textContent = `${modeMeta.name} game`;
             dom.overlayTitle.textContent = "That's a wrap!";
-            dom.overlayMessage.textContent =
-                `Here are the players who won ${modeMeta.name}.`;
+            dom.overlayMessage.textContent = `Here are the players who won ${modeMeta.name}.`;
             renderWinnerNames(finalNames);
             if (mode === "pattern") {
                 renderMiniPattern(dom.overlayPatternGrid, room.pattern);
@@ -1660,8 +1672,11 @@ function renderOverlay(room) {
                     ? "One line down, one round in the books. Cards and calls carry into DOUBLE."
                     : "Two lines, several winners. BLACKOUT is next — every space on the card.";
             dom.overlayNextBtn.hidden = !nextMeta;
-            if (nextMeta) dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
-            dom.summaryList.replaceChildren(...makeSummaryRows(room.roundWinners));
+            if (nextMeta)
+                dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
+            dom.summaryList.replaceChildren(
+                ...makeSummaryRows(room.roundWinners),
+            );
             dom.summaryList.hidden = false;
             return;
         }
@@ -1671,8 +1686,7 @@ function renderOverlay(room) {
             hideOverlayExtras();
             dom.overlayEyebrow.textContent = `${modeMeta.name} game`;
             dom.overlayTitle.textContent = "That's a wrap!";
-            dom.overlayMessage.textContent =
-                `Here are the players who won ${modeMeta.name}.`;
+            dom.overlayMessage.textContent = `Here are the players who won ${modeMeta.name}.`;
             dom.overlayCloseBtn.hidden = false;
             renderWinnerNames(names);
             if (mode === "pattern") {
@@ -1708,10 +1722,7 @@ function updateCountdown() {
     dom.countdownCard.classList.remove("is-live", "is-paused", "is-claim");
     if (claimWindowOpen(room)) {
         const closesAt = Number(room.claimWindow?.closesAt);
-        const seconds = Math.max(
-            0,
-            Math.ceil((closesAt - serverNow()) / 1000),
-        );
+        const seconds = Math.max(0, Math.ceil((closesAt - serverNow()) / 1000));
         dom.countdownCard.hidden = false;
         dom.countdownCaption.textContent = "Claim window";
         dom.countdownValue.textContent = `${seconds}s`;
@@ -1934,14 +1945,9 @@ async function drawBall(source = "manual") {
                 room.timer?.intervalSec ??
                 DEFAULT_INTERVAL_SEC,
         );
-        const result =
-            startedAutoThisAction
-                ? await backend.startAutoDraw(
-                      state.roomCode,
-                      chosen,
-                      intervalSec,
-                  )
-                : await backend.drawBall(state.roomCode, chosen, intervalSec);
+        const result = startedAutoThisAction
+            ? await backend.startAutoDraw(state.roomCode, chosen, intervalSec)
+            : await backend.drawBall(state.roomCode, chosen, intervalSec);
 
         if (result.ok) {
             state.pool = state.pool.filter((number) => number !== chosen);
@@ -1955,7 +1961,11 @@ async function drawBall(source = "manual") {
         } else {
             // If we optimistically started auto-running before the server
             // confirmed the first draw, roll that back so the UI doesn't get stuck.
-            if (startedAutoThisAction && state.room?.autoRunning && !state.room?.current) {
+            if (
+                startedAutoThisAction &&
+                state.room?.autoRunning &&
+                !state.room?.current
+            ) {
                 state.room = {
                     ...state.room,
                     autoRunning: false,
@@ -1981,7 +1991,11 @@ async function drawBall(source = "manual") {
         }
     } catch (error) {
         console.error("[host] drawBall failed", error);
-        if (startedAutoThisAction && state.room?.autoRunning && !state.room?.current) {
+        if (
+            startedAutoThisAction &&
+            state.room?.autoRunning &&
+            !state.room?.current
+        ) {
             state.room = {
                 ...state.room,
                 autoRunning: false,
@@ -2301,10 +2315,11 @@ async function copyJoinLink(btn) {
 
 function renderClaimWindowToast(room) {
     const win = room?.claimWindow;
-    const active = claimWindowOpen(room) && normalizeMode(room?.mode) !== 'classic';
+    const active =
+        claimWindowOpen(room) && normalizeMode(room?.mode) !== "classic";
     if (!active) {
         if (state.claimWindowToastKey) {
-            state.claimWindowToastKey = '';
+            state.claimWindowToastKey = "";
             hideToast();
             flushQueuedToast();
         }
@@ -2312,16 +2327,16 @@ function renderClaimWindowToast(room) {
     }
     const closesAt = Number(win.closesAt);
     const seconds = Math.max(0, Math.ceil((closesAt - serverNow()) / 1000));
-    const key = `${room?.gameNumber ?? 1}:${room?.round ?? 0}:${win.openedAt ?? ''}:${win.closesAt ?? ''}`;
+    const key = `${room?.gameNumber ?? 1}:${room?.round ?? 0}:${win.openedAt ?? ""}:${win.closesAt ?? ""}`;
     const message = `BINGO called! ${seconds}s claim window open.`;
     if (state.claimWindowToastKey !== key) {
         state.claimWindowToastKey = key;
-        showToast(message, 'info', { sticky: true, claimToast: true });
+        showToast(message, "info", { sticky: true, claimToast: true });
     } else {
         // Keep countdown fresh without restarting the toast timer.
         dom.hostToast.textContent = message;
-        dom.hostToast.dataset.tone = 'info';
-        dom.hostToast.classList.add('is-visible');
+        dom.hostToast.dataset.tone = "info";
+        dom.hostToast.classList.add("is-visible");
     }
 }
 
@@ -2329,7 +2344,7 @@ function scheduleHostClaimClose(room) {
     clearTimeout(state.claimWindowTimer);
     state.claimWindowTimer = null;
     const win = room?.claimWindow;
-    if (!win || typeof win !== 'object' || win.status === 'closed') return;
+    if (!win || typeof win !== "object" || win.status === "closed") return;
     const closesAt = Number(win.closesAt);
     if (!Number.isFinite(closesAt)) return;
 
@@ -2344,13 +2359,18 @@ async function closeHostClaimWindow() {
     if (!state.roomCode || state.closing || state.fatal) return;
     try {
         const result = await backend.closeClaimWindow(state.roomCode);
-        if (!result?.ok || result.error === 'no-window') return;
-        const names = (result.winners ?? []).map((winner) => winner?.name).filter(Boolean);
+        if (!result?.ok || result.error === "no-window") return;
+        const names = (result.winners ?? [])
+            .map((winner) => winner?.name)
+            .filter(Boolean);
         if (names.length > 0 && result.finalized) {
-            showToast(`Winners locked in: ${names.join(', ')}.`, 'success');
+            showToast(`Winners locked in: ${names.join(", ")}.`, "success");
         }
     } catch {
-        showToast('Could not close the claim window. Trying again shortly.', 'error');
+        showToast(
+            "Could not close the claim window. Trying again shortly.",
+            "error",
+        );
     }
 }
 
@@ -2361,7 +2381,7 @@ function requestKey(room, playerId) {
         Number(room?.round ?? 0),
         playerId,
         Number(request?.requestedAt ?? 0),
-    ].join(':');
+    ].join(":");
 }
 
 async function rejectRequest(playerId, reason) {
@@ -2373,19 +2393,19 @@ async function rejectRequest(playerId, reason) {
         // The next snapshot will retry if the request is still present.
         state.handledClaimRequestKeys.delete(key);
     }
-    showToast(reason, 'error');
+    showToast(reason, "error");
 }
 
 async function maybeHandleClaimRequests(room) {
-    if (backend?.name !== 'firebase' || state.processingClaimRequests) return;
+    if (backend?.name !== "firebase" || state.processingClaimRequests) return;
     const requests = room?.claimRequests;
-    if (!requests || typeof requests !== 'object' || state.closing) return;
+    if (!requests || typeof requests !== "object" || state.closing) return;
 
     const pending = Object.keys(requests).filter((playerId) => {
         const request = requests[playerId];
         return (
             request &&
-            typeof request === 'object' &&
+            typeof request === "object" &&
             !state.handledClaimRequestKeys.has(requestKey(room, playerId))
         );
     });
@@ -2403,7 +2423,10 @@ async function maybeHandleClaimRequests(room) {
 
             const round = Number(latest.round);
             if (Number(request.round) !== round) {
-                await rejectRequest(playerId, 'That BINGO was for a different round.');
+                await rejectRequest(
+                    playerId,
+                    "That BINGO was for a different round.",
+                );
                 continue;
             }
             if (hasWinner(latest, playerId, round)) {
@@ -2411,17 +2434,26 @@ async function maybeHandleClaimRequests(room) {
                 continue;
             }
             if (claimWindowExpired(latest)) {
-                await rejectRequest(playerId, 'That BINGO arrived after the claim window closed.');
+                await rejectRequest(
+                    playerId,
+                    "That BINGO arrived after the claim window closed.",
+                );
                 continue;
             }
-            if (latest.status !== 'playing') {
-                await rejectRequest(playerId, 'BINGO claims are closed for this round.');
+            if (latest.status !== "playing") {
+                await rejectRequest(
+                    playerId,
+                    "BINGO claims are closed for this round.",
+                );
                 continue;
             }
 
             const player = latest.players?.[playerId];
             if (!player) {
-                await rejectRequest(playerId, 'That player is no longer in the room.');
+                await rejectRequest(
+                    playerId,
+                    "That player is no longer in the room.",
+                );
                 continue;
             }
 
@@ -2436,7 +2468,7 @@ async function maybeHandleClaimRequests(room) {
             if (!validation.valid) {
                 await rejectRequest(
                     playerId,
-                    validation.reason || 'That BINGO was not valid.',
+                    validation.reason || "That BINGO was not valid.",
                 );
                 continue;
             }
@@ -2452,8 +2484,8 @@ async function maybeHandleClaimRequests(room) {
             } else {
                 state.handledClaimRequestKeys.delete(key);
                 showToast(
-                    'That BINGO changed before it could be accepted. Trying again.',
-                    'info',
+                    "That BINGO changed before it could be accepted. Trying again.",
+                    "info",
                 );
             }
         }
@@ -2464,7 +2496,8 @@ async function maybeHandleClaimRequests(room) {
 
 function claimWindowExpired(room) {
     const win = room?.claimWindow;
-    if (!win || typeof win !== 'object' || win.status === 'closed') return false;
+    if (!win || typeof win !== "object" || win.status === "closed")
+        return false;
     const closesAt = Number(win.closesAt);
     return Number.isFinite(closesAt) && closesAt <= serverNow();
 }
@@ -2635,20 +2668,23 @@ async function closeRoom() {
     try {
         const result = await backend.closeRoom(roomCode, state.hostId);
         if (result && result.ok === false) {
-            const err = new Error(result.error || 'close-failed');
-            err.code = result.error || 'close-failed';
+            const err = new Error(result.error || "close-failed");
+            err.code = result.error || "close-failed";
             throw err;
         }
     } catch (error) {
-        console.error('[host] closeRoom failed', error);
-        const code = String(error?.code || error?.message || '').toLowerCase();
-        if (code.includes('permission')) {
+        console.error("[host] closeRoom failed", error);
+        const code = String(error?.code || error?.message || "").toLowerCase();
+        if (code.includes("permission")) {
             showToast(
                 "This room can't be closed by this host session (Firebase permission denied). If it's a legacy/stale room, wait for auto-cleanup or remove it once in Firebase Console. Also make sure the latest database.rules.json is published.",
-                'error',
+                "error",
             );
         } else {
-            showToast('Could not fully close the room in the database. Try again.', 'error');
+            showToast(
+                "Could not fully close the room in the database. Try again.",
+                "error",
+            );
         }
         state.closing = false;
         state.skipUnloadGuard = false;
@@ -2940,7 +2976,7 @@ async function init() {
         // Firebase identities come from auth, so resolve the host id only after
         // the backend (and its anonymous sign-in) is ready.
         state.hostId = getHostId();
-        if (backend?.name === 'firebase') {
+        if (backend?.name === "firebase") {
             void backend.sweepStaleRooms?.().catch(() => {});
         }
         await detectPublicOrigin();

@@ -1751,15 +1751,6 @@ body.host-page::before {
   justify-content: flex-start;
 }
 
-.claim-window-note {
-  margin: 1rem auto 0;
-  color: rgba(23, 26, 58, 0.62);
-  font-family: var(--display);
-  font-size: 0.78rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
 .claim-winner-list {
   display: flex;
   flex-wrap: wrap;
