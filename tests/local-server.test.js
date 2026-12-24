@@ -161,7 +161,7 @@ test(`local joinRoom enforces lobby-only, the ${MAX_PLAYERS}-player cap, and uni
 test('local claimRound opens a 10s claim window and accepts multiple unique winners (non-classic)', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'CLAIM');
-  store.merge('rooms/CLAIM', { mode: 'normal', pattern: null });
+  store.merge('rooms/CLAIM', { mode: 'normal', pattern: null, multipleWinners: true });
 
   const alice = store.claimRound('CLAIM', 'alice', 1);
   const bob = store.claimRound('CLAIM', 'bob', 1);
@@ -210,7 +210,7 @@ test('local claimRound allows a missed valid claim after the window closes and o
   let clock = 1_000;
   const store = createStore({ now: () => clock });
   addClaimReadyRoom(store, 'LATE');
-  store.merge('rooms/LATE', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true });
+  store.merge('rooms/LATE', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true, multipleWinners: true });
 
   const alice = store.claimRound('LATE', 'alice', 1);
   assert.equal(alice.ok, true);
@@ -247,6 +247,42 @@ test('local claimRound allows a missed valid claim after the window closes and o
   assert.equal(room.claim, null);
 });
 
+
+test('non-classic multipleWinners off finalizes when the claim window closes (last call)', () => {
+  let clock = 1_000;
+  const store = createStore({ now: () => clock });
+  addClaimReadyRoom(store, 'LAST');
+  store.merge('rooms/LAST', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true, multipleWinners: false });
+
+  const alice = store.claimRound('LAST', 'alice', 1);
+  assert.equal(alice.ok, true);
+  assert.ok(alice.claimWindow);
+  assert.equal(store.read('rooms/LAST/status'), 'playing');
+
+  clock = 11_000;
+  const closed = store.closeClaimWindow('LAST');
+  assert.equal(closed.ok, true);
+  assert.equal(closed.finalized, true);
+  const room = store.read('rooms/LAST');
+  assert.equal(room.status, 'finished');
+  assert.equal(room.claimWindow, null);
+  assert.ok(room.roundWinners?.[1]?.alice);
+  assert.equal(room.autoRunning, false);
+});
+
+test('non-classic multipleWinners defaults to on when missing', () => {
+  let clock = 1_000;
+  const store = createStore({ now: () => clock });
+  addClaimReadyRoom(store, 'DEF1');
+  store.merge('rooms/DEF1', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true });
+  store.remove('rooms/DEF1/multipleWinners');
+
+  store.claimRound('DEF1', 'alice', 1);
+  clock = 11_000;
+  const closed = store.closeClaimWindow('DEF1');
+  assert.equal(closed.finalized, false);
+  assert.equal(store.read('rooms/DEF1/status'), 'playing');
+});
 test('classic claimRound keeps immediate single-winner behavior', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'CLASS', 1); // classic

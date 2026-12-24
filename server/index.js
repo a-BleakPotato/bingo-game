@@ -258,7 +258,12 @@ export function createGameServer({
             sendResult(
               ws,
               id,
-              store.startGame(message.roomCode, message.mode, message.pattern),
+              store.startGame(
+                message.roomCode,
+                message.mode,
+                message.pattern,
+                message.multipleWinners,
+              ),
             );
             break;
           }

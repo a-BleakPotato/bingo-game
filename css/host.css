@@ -1303,6 +1303,26 @@ body.host-page::before {
   margin-top: 0.7rem;
 }
 
+.mode-rule-toggle {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+}
+.mode-rule-toggle[hidden] { display: none !important; }
+.mode-rule-toggle.is-disabled { opacity: 0.6; cursor: not-allowed; }
+.mode-rule-copy { display: grid; gap: 4px; min-width: 0; }
+.mode-rule-label { font-weight: 700; color: #f6f1e8; font-size: 0.95rem; }
+.mode-rule-note { font-size: 0.78rem; line-height: 1.35; color: rgba(246, 241, 232, 0.72); }
+.mode-rule-input { width: 20px; height: 20px; margin-top: 2px; flex: 0 0 auto; accent-color: #f3c969; cursor: pointer; }
+.mode-rule-input:disabled { cursor: not-allowed; }
+
 .pattern-preset {
   padding: 0.3rem 0.55rem;
   border: 1px solid rgba(255, 255, 255, 0.14);

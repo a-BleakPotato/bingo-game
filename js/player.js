@@ -1,7 +1,7 @@
 import { getBackend } from "./backend/index.js";
 import { getElapsedMs, formatElapsed } from "./elapsed.js";
 import { requestFullscreenSafe, setupFullscreenToggle } from "./fullscreen.js";
-import { createAudioManager } from "./audio.js";
+import { createAudioManager, createBgmController } from "./audio.js";
 import { createConfirmModal } from "./modal.js";
 import {
     announcementText,
@@ -161,6 +161,7 @@ const state = {
 
     // settings / audio / speech
     audio: null,
+    bgm: null,
     confirmModal: null,
     settingsSheetOpen: false,
     settingsSheetPreviousFocus: null,
@@ -939,6 +940,7 @@ function handleRoomSnapshot(room) {
         // old balls/wins; later snapshots call out new draws and winners.
         announceBallFromRoom(room);
         announceWinsFromRoom(room);
+        syncPlayerMusicToRoom(room);
     } else {
         const waitEntry = room.waitlist?.[state.playerId];
         if (waitEntry && typeof waitEntry === "object") {
@@ -1992,31 +1994,31 @@ function claimWindowNote(room) {
 
 function renderClaimWindow(room, note) {
     const mode = normalizeMode(room.mode);
-    const modeMeta = getModeMeta(mode);
     const meta = getRoundMeta(room.round);
-    const roundName = getRoundName(mode, room.round);
     const alreadyWon = Boolean(
         room.roundWinners?.[room.round]?.[state.playerId],
     );
 
     const winners = getRoundWinners(room.roundWinners, room.round);
     const names = winnerNames(winners);
+    const multiWinnerMode = mode !== "classic" && room.multipleWinners !== false;
 
     showFreeze({
         mode: "claimWindow",
         eyebrow: `${meta.name} claim window`,
-        icon: "🪟",
+        icon: "??",
         title: `${names.length} BINGO${names.length === 1 ? "" : "s"} accepted`,
-        message:
-            "Drawing is paused while players finish calling their winning cards.",
+        message: multiWinnerMode
+            ? "Drawing is paused while other players can still call BINGO."
+            : "Drawing is paused. The round ends when the claim window closes.",
         summary: room.roundWinners,
         waiting: !alreadyWon,
     });
 
     dom.playerWaitingNote.hidden = false;
     dom.playerWaitingNote.textContent = alreadyWon
-        ? `You've already called BINGO this round — the window closes in ${note.seconds}s.`
-        : `Your card is a winner — call BINGO before the ${note.seconds}s window closes.`;
+        ? `You've already called BINGO this round ? the window closes in ${note.seconds}s.`
+        : `Your card is a winner ? call BINGO before the ${note.seconds}s window closes.`;
     state.playerLastClaimNote = note;
 }
 
@@ -2378,6 +2380,24 @@ function closeSettingsSheet({ restoreFocus = true } = {}) {
     }
     state.settingsPreviousFocus = null;
 }
+function syncPlayerMusicToRoom(room = state.room) {
+    if (!state.bgm) return;
+    const music = room?.music;
+    if (!music || typeof music !== "object") {
+        // No host anchor yet; if enabled, just try playing from start.
+        if (state.bgm.isEnabled()) state.bgm.unlock();
+        return;
+    }
+    state.bgm.syncTo(
+        {
+            enabled: music.enabled !== false,
+            positionSec: Number(music.positionSec) || 0,
+            updatedAt: Number(music.updatedAt) || 0,
+        },
+        serverNow(),
+    );
+}
+
 function setupSettingsSheet() {
     dom.playerSettingsBtn?.addEventListener("click", () => {
         recordInteraction("settings-open");
@@ -2431,7 +2451,11 @@ function setupSettingsSheet() {
     });
     dom.muteMusicToggle?.addEventListener("change", () => {
         recordInteraction("mute-music");
-        state.audio?.setMusicMuted?.(Boolean(dom.muteMusicToggle.checked));
+        const muted = Boolean(dom.muteMusicToggle.checked);
+        state.audio?.setMusicMuted?.(muted);
+        state.bgm?.setEnabled?.(!muted);
+        state.bgm?.unlock?.();
+        if (!muted) syncPlayerMusicToRoom(state.room);
     });
     dom.settingsLeaveBtn?.addEventListener("click", () => {
         recordInteraction("leave-click");
@@ -2712,6 +2736,7 @@ function setupInactivityModal() {
 async function init() {
     state.playerId = getPlayerId();
     state.audio = createAudioManager();
+    state.bgm = createBgmController({ role: "player" });
     state.confirmModal = createConfirmModal({ id: "player-confirm" });
     bindEvents();
     setupBoardSheet();

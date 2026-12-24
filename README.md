@@ -84,7 +84,7 @@ The local backend never needs internet. Once `npm install` has run, `npm run dev
 4. A player enters the room code if it was not pre-filled, then chooses a display name between 1 and 12 characters.
 5. The player gets a unique 5×5 card. The center is a free space.
 6. While everyone joins, the host picks a **Game mode** (Classic, Normal, Blackout, or Pattern) and, for Pattern, builds the winning pattern on the 5×5 editor.
-7. When everyone is in, the host presses **Start game**. The mode locks as soon as the game starts.
+7. When everyone is in, the host presses **Start game**. The mode and rule settings lock as soon as the game starts.
 8. The host picks **Manual** or **Auto** draw in the Controls card. Manual draws exactly one ball per **Draw ball** press; Auto shows **Start Auto Draw**, which calls the first ball and then repeats every **5–10 seconds** with a live countdown on the host screen. Players do not see a draw countdown. The host can change the interval, switch modes, pause, and resume at any time.
 9. Players tap called numbers on their cards. Tapping a number that has not been called shakes the cell and does nothing.
 10. When a player completes the winning pattern, their **BINGO** button unlocks. The first valid claim opens a **10-second claim window**; auto-draw stops and drawing pauses. Other players with valid winning cards can also call BINGO during the window and are accepted as additional winners. If someone misses that window but their card is still a valid winner when play resumes, they can still call BINGO and a new 10-second window opens. Duplicate claims by the same player are rejected.
@@ -98,10 +98,10 @@ The local backend never needs internet. Once `npm install` has run, `npm run dev
 | --- | --- | --- |
 | **Classic** | 3 rounds | LINE, then DOUBLE, then BLACKOUT |
 | **Normal** | 1 round | Any one of the 12 lines — row, column, or diagonal |
-| **Blackout only** | 1 round | Every space on the card; the center is already free |
+| **Blackout** | 1 round | Every space on the card; the center is already free |
 | **Pattern** | 1 round | Every cell the host selected; the free center counts if it is part of the pattern |
 
-The mode picker stays visible on the host screen but is locked once the game starts. Normal, Blackout, and Pattern use the same shared `checkWin` rules as Classic and open the 10-second claim window after the first valid claim, just like Classic.
+The mode picker stays visible on the host screen but is locked once the game starts. Line, Blackout, and Pattern use the same shared `checkWin` rules and open a 10-second claim window after the first valid claim. The **Multiple winners** toggle (lobby only, default ON) controls whether those modes require 3 winners (or all eligible players) or end the round when the claim window closes ("last call"). Classic keeps its own single-winner round flow.
 
 #### Classic rounds
 
@@ -174,7 +174,7 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 
 The host screen uses split, no-scroll-first layouts on laptop/TV widths (below ~900px it stacks).
 
-- **Lobby (before start):** left side shows **Players N/50** and the joined players in join order (with a "Waitlist 👎" section below when present). Right side shows a large scan-friendly QR (white background, quiet zone, high-contrast), the 5-character room code, the copyable join link, the **Game mode** card (Classic / Normal / Blackout / Pattern + pattern editor), and a large full-width **Start game** button. The Start button is disabled until at least one player has joined and (for Pattern mode) a pattern with at least one non-free-center cell is selected.
+- **Lobby (before start):** left side shows **Players N/50** and the joined players in join order (with a "Waitlist 👎" section below when present). Right side shows a large scan-friendly QR (white background, quiet zone, high-contrast), the 5-character room code, the copyable join link, the **Game mode** card (Classic / Line / Blackout / Pattern + pattern editor + Multiple winners toggle), and a large full-width **Start game** button. The Start button is disabled until at least one player has joined and (for Pattern mode) a pattern with at least one non-free-center cell is selected.
 - **Game (after start):** left side is the game focus — round/mode heading, elapsed timer, active pattern preview when relevant, the big current ball, recent calls, and the full 75-number B/I/N/G/O board. Right side is the host rail: **Controls** (sticky at top: Draw ball / Start Auto Draw, Manual/Auto, interval, Pause/Resume, Restart game, Close room), round/claim status, the player lineup + waitlist, and a compact join card at the bottom (QR, room code, join link) for latecomers who need to wait for the next game.
 - The header shows the title, room code, player count, elapsed timer, fullscreen toggle, and a **Settings** button. A localhost warning still appears when the host is opened through `localhost` or `127.0.0.1`.
 
@@ -254,7 +254,7 @@ Create and Join request fullscreen directly inside the click/submit gesture (wit
 │   │   ├── firebase-config.js Firebase config + USE_EMULATOR (loaded only in Firebase mode)
 │   │   └── claim-key.js       Stable key for a single claim
 │   ├── limits.js              Shared room/player/waitlist caps, interval bounds, stale check
-│   ├── game-logic.js          Pure rules, modes (Classic/Normal/Blackout/Pattern), checkWin
+│   ├── game-logic.js          Pure rules, modes (Classic/Line/Blackout/Pattern), checkWin
 │   ├── elapsed.js             Pure elapsed-time derivation and m:ss formatting
 │   ├── modal.js               Reusable accessible confirmation dialog
 │   ├── fullscreen.js          Gesture-safe fullscreen request, prompt, and toggle
@@ -526,7 +526,7 @@ Only relevant for `npm run dev:firebase`:
 6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. The host can remove a player with the **Kick** button on their nameplate. Players can leave with the **Leave** button at the top of their screen; a tab closed without leaving may still remain until the host removes them.
 7. **Five active rooms.** Room creation is atomic, so simultaneous creates can never exceed five. Closing a room or letting it go stale frees the slot.
 8. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
-9. **Normal, Blackout, and Pattern modes are single-round games.** Their first valid claim opens the claim window; once it closes, the game is finished. There is no second round.
+9. **Line, Blackout, and Pattern modes are single-round games.** Their first valid claim opens the claim window. With **Multiple winners** ON (default) the round/game finalizes when 3 winners (or all eligible players) have claimed, or resumes if fewer than 3; with it OFF the round/game ends when the window closes. There is no second round.
 10. **A pattern needs at least one selected cell besides the free center.** The center counts as marked when it is included. Extra marks outside the pattern are allowed.
 11. **The game mode is chosen in the lobby and then locked.** Start Another Game keeps the same mode and pattern for the next game.
 12. **A standard 75-ball card uses five numbers from each 15-number column.** Each column leaves ten numbers unused on that card.

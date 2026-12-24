@@ -257,15 +257,13 @@
                                         data-mode="classic"
                                     >
                                         <strong>Classic</strong>
-                                        <small>3 rounds</small>
                                     </button>
                                     <button
                                         class="mode-option"
                                         type="button"
                                         data-mode="normal"
                                     >
-                                        <strong>Normal</strong>
-                                        <small>1 round</small>
+                                        <strong>Line</strong>
                                     </button>
                                     <button
                                         class="mode-option"
@@ -273,7 +271,6 @@
                                         data-mode="blackout"
                                     >
                                         <strong>Blackout</strong>
-                                        <small>1 round</small>
                                     </button>
                                     <button
                                         class="mode-option"
@@ -281,7 +278,6 @@
                                         data-mode="pattern"
                                     >
                                         <strong>Pattern</strong>
-                                        <small>1 round</small>
                                     </button>
                                 </div>
 
@@ -325,6 +321,21 @@
                                         center counts if selected.
                                     </p>
                                 </div>
+
+                                <label class="mode-rule-toggle" id="multipleWinnersRow" for="multipleWinnersToggle">
+                                    <span class="mode-rule-copy">
+                                        <span class="mode-rule-label">Multiple winners</span>
+                                        <span class="mode-rule-note" id="multipleWinnersNote"
+                                            >Line/Blackout/Pattern: first BINGO opens a 10s window, then the round ends when the window closes (even with 1 winner).</span
+                                        >
+                                    </span>
+                                    <input
+                                        id="multipleWinnersToggle"
+                                        class="mode-rule-input"
+                                        type="checkbox"
+                                        checked
+                                    />
+                                </label>
                             </section>
 
                             <button
@@ -783,7 +794,7 @@
                                     class="announcer-icon"
                                     id="announcerIcon"
                                     aria-hidden="true"
-                                    >??</span
+                                    >dY"S</span
                                 >
                                 <span id="announcerToggleLabel">On</span>
                             </button>
@@ -799,7 +810,7 @@
                                 <div class="interval-label">
                                     <label for="announcerRate">Speed</label>
                                     <strong id="announcerRateValue"
-                                        >0.9?</strong
+                                        >0.9x</strong
                                     >
                                 </div>
                                 <input
@@ -828,6 +839,52 @@
                             hidden
                         >
                             Announcer not supported in this browser.
+                        </p>
+                    </section>
+
+                    <section class="settings-section music-card" id="musicCard">
+                        <div class="section-heading">
+                            <div>
+                                <span class="section-kicker">Background vibe</span>
+                                <h3>Music</h3>
+                            </div>
+                            <button
+                                class="announcer-toggle"
+                                id="musicToggle"
+                                type="button"
+                                aria-pressed="true"
+                                aria-label="Turn music off"
+                            >
+                                <span
+                                    class="announcer-icon"
+                                    id="musicIcon"
+                                    aria-hidden="true"
+                                    >♫</span
+                                >
+                                <span id="musicToggleLabel">On</span>
+                            </button>
+                        </div>
+
+                        <div class="announcer-controls" id="musicControls">
+                            <div class="announcer-field announcer-speed">
+                                <div class="interval-label">
+                                    <label for="musicVolume">Volume</label>
+                                    <strong id="musicVolumeValue">40%</strong>
+                                </div>
+                                <input
+                                    type="range"
+                                    id="musicVolume"
+                                    min="0"
+                                    max="100"
+                                    step="5"
+                                    value="40"
+                                    aria-describedby="musicVolumeValue"
+                                />
+                            </div>
+                        </div>
+
+                        <p class="control-hint" id="musicHint">
+                            Loops during the lobby and game. Starts after your first tap/click.
                         </p>
                     </section>
                 </div>

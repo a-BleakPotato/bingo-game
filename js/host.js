@@ -9,6 +9,7 @@ import { getElapsedMs, formatElapsed } from "./elapsed.js";
 import { requestFullscreenSafe, setupFullscreenToggle } from "./fullscreen.js";
 import { createConfirmModal } from "./modal.js";
 import { isEditableTarget, shouldHandleShortcut } from "./shortcuts.js";
+import { createBgmController } from "./audio.js";
 import {
     DEFAULT_INTERVAL_SEC,
     HOST_GRACE_MS,
@@ -110,6 +111,9 @@ const dom = {
     patternHint: $("patternHint"),
     randomPatternBtn: $("randomPatternBtn"),
     clearPatternBtn: $("clearPatternBtn"),
+    multipleWinnersRow: $("multipleWinnersRow"),
+    multipleWinnersToggle: $("multipleWinnersToggle"),
+    multipleWinnersNote: $("multipleWinnersNote"),
     drawModeValue: $("drawModeValue"),
     drawModeToggle: $("drawModeToggle"),
     closeRoomBtn: $("closeRoomBtn"),
@@ -138,6 +142,13 @@ const dom = {
     announcerRateValue: $("announcerRateValue"),
     announcerTestBtn: $("announcerTestBtn"),
     announcerUnsupported: $("announcerUnsupported"),
+    musicToggle: $("musicToggle"),
+    musicIcon: $("musicIcon"),
+    musicToggleLabel: $("musicToggleLabel"),
+    musicControls: $("musicControls"),
+    musicVolume: $("musicVolume"),
+    musicVolumeValue: $("musicVolumeValue"),
+    musicHint: $("musicHint"),
     settingsBtn: $("settingsBtn"),
     settingsDrawer: $("settingsDrawer"),
     settingsBackdrop: $("settingsBackdrop"),
@@ -195,8 +206,10 @@ const state = {
     patternButtons: [],
     modeDraft: null,
     patternDraft: [],
+    multipleWinnersDraft: true,
     startingAnotherGame: false,
     announcer: null,
+    bgm: null,
     drawLockUntil: 0,
     drawLockTimer: null,
     serverOffset: 0,
@@ -259,8 +272,11 @@ function requiredWinnerCount(room) {
     const players = Object.values(room?.players ?? {}).filter(
         (player) => player && typeof player === "object",
     );
-    if (players.length === 0) return 1;
-    return Math.max(1, Math.min(3, players.length));
+    const active = players.length || 1;
+    if (normalizeMode(room?.mode) !== "classic" && room?.multipleWinners === false) {
+        return 1;
+    }
+    return Math.max(1, Math.min(3, active));
 }
 
 function currentWinners(room, round = room?.round) {
@@ -466,8 +482,15 @@ function setupPatternEditor() {
             state.modeDraft = normalizeMode(button.dataset.mode);
             if (state.modeDraft !== "pattern") state.patternDraft = [];
             void persistModeDraft();
-            renderModePicker(room);
+            renderModePicker(state.room);
         });
+    });
+
+    dom.multipleWinnersToggle?.addEventListener("change", () => {
+        if (!state.room || state.room.status !== "lobby") return;
+        state.multipleWinnersDraft = dom.multipleWinnersToggle.checked;
+        void persistModeDraft();
+        renderModePicker(state.room);
     });
 }
 
@@ -522,6 +545,68 @@ function setupSettings() {
             first.focus();
         }
     });
+}
+
+function setupHostMusic() {
+    const bgm = createBgmController({ role: "host" });
+    state.bgm = bgm;
+
+    const render = (snapshot) => {
+        if (!dom.musicToggle) return;
+        dom.musicToggle.classList.toggle("is-off", !snapshot.enabled);
+        dom.musicToggle.setAttribute("aria-pressed", String(snapshot.enabled));
+        dom.musicToggle.setAttribute(
+            "aria-label",
+            snapshot.enabled ? "Turn music off" : "Turn music on",
+        );
+        if (dom.musicIcon) dom.musicIcon.textContent = snapshot.enabled ? "?" : "?";
+        if (dom.musicToggleLabel) dom.musicToggleLabel.textContent = snapshot.enabled ? "On" : "Off";
+        if (dom.musicVolume) dom.musicVolume.value = String(Math.round(snapshot.volume * 100));
+        if (dom.musicVolumeValue) dom.musicVolumeValue.textContent = `${Math.round(snapshot.volume * 100)}%`;
+    };
+
+    bgm.onChange(render);
+    render(bgm.getState());
+
+    const unlockMusic = () => {
+        bgm.unlock();
+        document.removeEventListener("pointerdown", unlockMusic);
+        document.removeEventListener("keydown", unlockMusic);
+    };
+    document.addEventListener("pointerdown", unlockMusic, { passive: true, once: true });
+    document.addEventListener("keydown", unlockMusic, { once: true });
+
+    dom.musicToggle?.addEventListener("click", () => {
+        bgm.unlock();
+        const enabled = bgm.toggle();
+        void syncRoomMusicState({ enabled, reanchor: true });
+    });
+
+    dom.musicVolume?.addEventListener("input", () => {
+        bgm.setVolumePercent(dom.musicVolume.value);
+    });
+}
+
+async function syncRoomMusicState({ enabled, reanchor = false } = {}) {
+    if (!state.roomCode || state.closing || state.fatal || !state.bgm) return;
+    const shouldEnable = typeof enabled === "boolean" ? enabled : state.bgm.isEnabled();
+    // Host is the sync authority: publish current anchor (position + server time).
+    const anchor = state.bgm.getAnchor(serverNow());
+    const music = {
+        enabled: shouldEnable,
+        positionSec: anchor.positionSec,
+        updatedAt: anchor.updatedAt,
+        track: "/audio/bgm/elevator-music.mp3",
+    };
+    // Re-anchor on explicit toggles/start; harmless otherwise.
+    if (!reanchor && state.room?.music && typeof state.room.music === "object") {
+        // still write the latest anchor to keep position reasonably fresh when called intentionally
+    }
+    try {
+        await backend.update(`rooms/${state.roomCode}`, { music });
+    } catch {
+        // Non-fatal: local playback still works; players may resync on next update.
+    }
 }
 
 function setupAnnouncer() {
@@ -634,8 +719,9 @@ async function persistModeDraft() {
     const mode = normalizeMode(state.modeDraft);
     const pattern =
         mode === "pattern" ? normalizePattern(state.patternDraft) : [];
+    const multipleWinners = state.multipleWinnersDraft !== false;
     try {
-        await backend.update(`rooms/${state.roomCode}`, { mode, pattern });
+        await backend.update(`rooms/${state.roomCode}`, { mode, pattern, multipleWinners });
     } catch {
         showToast("Could not save the game mode. Try again.", "error");
     }
@@ -762,6 +848,7 @@ async function createRoom() {
             status: "lobby",
             mode: "classic",
             pattern: [],
+            multipleWinners: true,
             gameNumber: 1,
             round: 1,
             playerCount: 0,
@@ -780,6 +867,12 @@ async function createRoom() {
             claimRequests: {},
             roundWinners: {},
             waitlist: {},
+            music: {
+                enabled: true,
+                positionSec: 0,
+                updatedAt: createdAt,
+                track: "/audio/bgm/elevator-music.mp3",
+            },
             startedAt: null,
             pausedAt: null,
             pausedTotalMs: 0,
@@ -880,6 +973,7 @@ function attachRoom(code) {
     state.gameNumber = null;
     state.modeDraft = null;
     state.patternDraft = [];
+    state.multipleWinnersDraft = true;
 
     const url = new URL(window.location.href);
     if (url.searchParams.get("room") !== code) {
@@ -908,6 +1002,8 @@ function attachRoom(code) {
     // Push the host's saved announcer settings to the new/reclaimed room so
     // players can match the voice even if the host never touches the picker.
     void syncRoomAnnouncerSettings();
+    // Publish a fresh music anchor so joining players can sync to host timestamp.
+    void syncRoomMusicState({ enabled: state.bgm?.isEnabled?.() ?? true, reanchor: true });
 }
 
 function handleRoomSnapshot(room) {
@@ -929,6 +1025,13 @@ function handleRoomSnapshot(room) {
     if (state.modeDraft === null) {
         state.modeDraft = normalizeMode(room.mode);
         state.patternDraft = normalizePattern(room.pattern);
+        state.multipleWinnersDraft = room.multipleWinners !== false;
+    }
+    // Keep draft in sync with room outside lobby so the locked card reflects reality.
+    if (room.status !== "lobby") {
+        state.modeDraft = normalizeMode(room.mode);
+        state.patternDraft = normalizePattern(room.pattern);
+        state.multipleWinnersDraft = room.multipleWinners !== false;
     }
 
     const gameNumber = Number(room?.gameNumber ?? 1);
@@ -1049,6 +1152,22 @@ function renderModePicker(room) {
         mode === "pattern" && !valid
             ? "Pick at least one cell besides the free center so the game can’t be won instantly."
             : "Tap cells to build a pattern. The free center counts if selected.";
+
+    const showMultiWinnerRule = mode !== "classic";
+    if (dom.multipleWinnersRow) {
+        dom.multipleWinnersRow.hidden = !showMultiWinnerRule;
+        dom.multipleWinnersRow.classList.toggle("is-disabled", !inLobby);
+    }
+    if (dom.multipleWinnersToggle) {
+        dom.multipleWinnersToggle.checked = state.multipleWinnersDraft !== false;
+        dom.multipleWinnersToggle.disabled = !inLobby || !showMultiWinnerRule;
+    }
+    if (dom.multipleWinnersNote) {
+        dom.multipleWinnersNote.textContent =
+            state.multipleWinnersDraft !== false
+                ? "Line/Blackout/Pattern: first BINGO opens a 10s window. Round ends when 3 winners claim (or everyone has). If fewer than 3, play resumes."
+                : "Line/Blackout/Pattern: first BINGO opens a 10s window. When it closes, the round ends with whoever called BINGO (even 1).";
+    }
 
     const playerCount = Number(
         room.playerCount ?? Object.keys(room.players ?? {}).length,
@@ -1514,7 +1633,11 @@ function renderControls(room) {
 
     if (claimWindowOpen(room)) {
         const count = currentWinners(room).length;
-        dom.controlHint.textContent = `Claim window open — ${count}/${requiredWinnerCount(room)} winners accepted. Drawing is paused until it closes.`;
+        const mode = normalizeMode(room.mode);
+        const multi = mode !== "classic" && room.multipleWinners !== false;
+        dom.controlHint.textContent = multi
+            ? `Claim window open — ${count}/${requiredWinnerCount(room)} winners accepted. Drawing is paused until it closes.`
+            : `Claim window open — ${count} winner${count === 1 ? "" : "s"} accepted. The round ends when the window closes.`;
     } else if (claimWindowPending(room)) {
         dom.controlHint.textContent = "Closing the claim window…";
     } else if (status === "lobby") {
@@ -2055,14 +2178,22 @@ async function startGame() {
     void requestFullscreenSafe();
 
     try {
-        const result = await backend.startGame(state.roomCode, mode, pattern);
+        const result = await backend.startGame(
+            state.roomCode,
+            mode,
+            pattern,
+            state.multipleWinnersDraft !== false,
+        );
 
         if (result.ok) {
             state.handledClaimRequestKeys.clear();
+            state.bgm?.unlock();
+            // (Re)anchor music at game start so players can sync to the host's position.
+            void syncRoomMusicState({ enabled: state.bgm?.isEnabled?.() ?? true, reanchor: true });
             showToast(
                 room.drawMode === "manual"
-                    ? "The room is live. Press Draw when you’re ready for the first ball."
-                    : "The room is live. Press Start Auto Draw when you’re ready for the first ball.",
+                    ? "The room is live. Press Draw when you're ready for the first ball."
+                    : "The room is live. Press Start Auto Draw when you're ready for the first ball.",
                 "success",
             );
         } else if (result.error === "pattern") {
@@ -2997,6 +3128,7 @@ async function init() {
     setupPatternEditor();
     setupSettings();
     setupAnnouncer();
+    setupHostMusic();
     updateLanWarning();
     state.confirmModal = createConfirmModal({ id: "host-confirm" });
     state.fullscreenButton = setupFullscreenToggle();

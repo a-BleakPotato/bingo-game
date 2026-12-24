@@ -99,9 +99,17 @@ export function createStore({
     return Boolean(roundWinnerMap(room, round)?.[playerId]);
   }
 
+  function isMultipleWinnersEnabled(room) {
+    // Default ON for backward compatibility (existing rooms / missing field).
+    return room?.multipleWinners !== false;
+  }
+
   function requiredWinners(room) {
     const active = activePlayerEntries(room).length;
     if (active <= 0) return 1;
+    if (normalizeMode(room?.mode) !== 'classic' && !isMultipleWinnersEnabled(room)) {
+      return 1;
+    }
     return Math.max(1, Math.min(MIN_WINNERS_PER_ROUND, active));
   }
 
@@ -761,7 +769,7 @@ export function createStore({
     return { ok: true, drawMode: mode };
   }
 
-  function startGame(roomCode, mode, pattern) {
+  function startGame(roomCode, mode, pattern, multipleWinners) {
     const room = readRaw(`rooms/${roomCode}`);
     if (!room) return { ok: false, error: 'missing' };
     if (room.status !== 'lobby') return { ok: false, error: 'not-lobby' };
@@ -780,6 +788,7 @@ export function createStore({
         round: 1,
         mode: normalizedMode,
         pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
+        multipleWinners: multipleWinners !== false,
         claim: null,
         claimWindow: null,
         roundWinners: {},
@@ -819,6 +828,7 @@ export function createStore({
       pausedAt: null,
       pausedTotalMs: 0,
       finishedAt: null,
+      multipleWinners: room.multipleWinners !== false,
       'timer/lastDrawAt': null,
       'timer/nextDrawAt': null,
       'timer/pausedRemainingMs': 0,

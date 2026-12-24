@@ -301,7 +301,8 @@ test('game modes expose metadata and normalize unknown values', () => {
   assert.equal(Object.keys(MODE_META).length, 4);
   assert.equal(getModeMeta('classic').rounds, 3);
   assert.equal(getModeMeta('normal').rounds, 1);
-  assert.equal(getModeMeta('blackout').name, 'Blackout only');
+  assert.equal(getModeMeta('normal').name, 'Line');
+  assert.equal(getModeMeta('blackout').name, 'Blackout');
   assert.equal(getModeMeta('pattern').name, 'Pattern');
   assert.equal(getModeMeta('bogus').id, 'classic');
 });

@@ -166,9 +166,16 @@ export async function createFirebaseBackend(role = 'host') {
     return Object.values(room?.players ?? {}).filter((p) => p && typeof p === 'object').length;
   }
 
+  function isMultipleWinnersEnabled(room) {
+    return room?.multipleWinners !== false;
+  }
+
   function requiredWinners(room) {
     const active = activePlayerCount(room);
     if (active <= 0) return 1;
+    if (normalizeMode(room?.mode) !== 'classic' && !isMultipleWinnersEnabled(room)) {
+      return 1;
+    }
     return Math.max(1, Math.min(MIN_WINNERS_PER_ROUND, active));
   }
 
@@ -914,7 +921,7 @@ export async function createFirebaseBackend(role = 'host') {
     return { ok: false, error: failure ?? 'failed' };
   }
 
-  async function startGame(roomCode, mode, pattern) {
+  async function startGame(roomCode, mode, pattern, multipleWinners) {
     let failure = null;
     const result = await runTransaction(
       roomRef(roomCode),
@@ -941,6 +948,7 @@ export async function createFirebaseBackend(role = 'host') {
           round: 1,
           mode: normalizedMode,
           pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
+          multipleWinners: multipleWinners !== false,
           claim: null,
           claimWindow: null,
           claimRequests: null,
@@ -1220,6 +1228,7 @@ export async function createFirebaseBackend(role = 'host') {
           pausedAt: null,
           pausedTotalMs: 0,
           finishedAt: null,
+          multipleWinners: current.multipleWinners !== false,
           playerCount: Object.keys(players).length,
           players,
           waitlist: Object.keys(waitlist).length > 0 ? waitlist : null,
