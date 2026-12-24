@@ -1,7 +1,7 @@
 import { getBackend } from "./backend/index.js";
 import { getElapsedMs, formatElapsed } from "./elapsed.js";
 import { requestFullscreenSafe, setupFullscreenToggle } from "./fullscreen.js";
-import { createAudioManager } from "./audio.js";
+import { createAudioManager, createBgmController } from "./audio.js";
 import { createConfirmModal } from "./modal.js";
 import {
     announcementText,
@@ -161,6 +161,7 @@ const state = {
 
     // settings / audio / speech
     audio: null,
+    bgm: null,
     confirmModal: null,
     settingsSheetOpen: false,
     settingsSheetPreviousFocus: null,
@@ -257,6 +258,18 @@ async function syncServerClock() {
     } catch {
         // Keep the last offset; the backend still owns the timestamps.
     }
+}
+
+function startClockSyncLoop() {
+    if (state.clockSyncTimer) return;
+    void syncServerClock();
+    setTimeout(() => {
+        void syncServerClock();
+    }, 1500);
+    state.clockSyncTimer = setInterval(() => {
+        if (document.hidden) return;
+        void syncServerClock();
+    }, 15000);
 }
 
 function waitlistPositionFor(waitlist, playerId) {
@@ -927,8 +940,29 @@ function handleRoomSnapshot(room) {
         // old balls/wins; later snapshots call out new draws and winners.
         announceBallFromRoom(room);
         announceWinsFromRoom(room);
+        syncPlayerMusicToRoom(room);
     } else {
-        if (
+        const waitEntry = room.waitlist?.[state.playerId];
+        if (waitEntry && typeof waitEntry === "object") {
+            // Still on the waitlist: keep the waitlist screen live. Do this
+            // before the "removed" branch so normal room snapshots don't kick.
+            if (state.screen === "waitlist") {
+                state.joined = false;
+                state.waitlisted = true;
+                state.waitlistPosition = waitlistPositionFor(room.waitlist, state.playerId);
+                dom.waitlistPosition.textContent = `#${state.waitlistPosition}`;
+                dom.waitlistNote.textContent =
+                    room.status === "lobby"
+                        ? "Keep this page open. A seat opens up as soon as someone leaves."
+                        : "The game is running. You’ll be seated automatically when the room returns to the lobby.";
+            } else {
+                state.joined = false;
+                state.waitlisted = false;
+                showWaitlistScreen({
+                    position: waitlistPositionFor(room.waitlist, state.playerId),
+                });
+            }
+        } else if (
             state.joined ||
             state.waitlisted ||
             state.screen === "game" ||
@@ -940,25 +974,6 @@ function handleRoomSnapshot(room) {
                 buttonLabel: "Back to home",
             });
             return;
-        }
-
-        const waitEntry = room.waitlist?.[state.playerId];
-        if (waitEntry && typeof waitEntry === "object") {
-            if (state.playerId) {
-                if (!state.inactivityTick) startInactivityWatch();
-            }
-            const position = waitlistPositionFor(room.waitlist, state.playerId);
-            if (state.screen === "waitlist") {
-                state.waitlisted = true;
-                state.waitlistPosition = position;
-                dom.waitlistPosition.textContent = `#${position}`;
-                dom.waitlistNote.textContent =
-                    room.status === "lobby"
-                        ? "Keep this page open. A seat opens up as soon as someone leaves."
-                        : "The game is running. You’ll be seated automatically when the room returns to the lobby.";
-            } else {
-                showWaitlistScreen({ position });
-            }
         } else if (room.status === "lobby") {
             state.waitlisted = false;
             if (state.screen !== "name") {
@@ -987,12 +1002,6 @@ function handleRoomSnapshot(room) {
                     "This game is in progress. Join the waitlist to get in when the next game starts (if a seat is open).",
                 );
             }
-        } else if (state.screen === "waitlist") {
-            state.waitlisted = false;
-            showCodeScreen({
-                message:
-                    "You’ve left the waitlist. Ask the host for a room with an open seat.",
-            });
         } else {
             showCodeScreen({
                 message:
@@ -1439,12 +1448,8 @@ function renderDrawHeader(room) {
     const windowActive =
         windowOpen && Number(win.round) === Number(room.round);
 
-    // Draw countdown / claim-window timer.
-    const autoRunning = room.drawMode === "auto" && room.autoRunning === true;
-    const draws = room.timer?.nextDrawAt
-        ? Number(room.timer.nextDrawAt)
-        : null;
-
+    // Only the claim window gets a player-facing countdown. The auto-draw
+    // countdown was removed because it drifted from the host's interval.
     if (windowActive) {
         dom.drawCountdown.hidden = false;
         const closesAt = Number(win.closesAt);
@@ -1452,18 +1457,6 @@ function renderDrawHeader(room) {
             ? Math.max(0, Math.ceil((closesAt - serverNow()) / 1000))
             : 0;
         dom.drawCountdown.textContent = seconds > 0 ? `${seconds}s` : "Now";
-        dom.drawCountdown.classList.remove("is-expired");
-        if (seconds <= 0) dom.drawCountdown.classList.add("is-expired");
-    } else if (
-        autoRunning &&
-        Number.isFinite(draws) &&
-        draws > 0 &&
-        room.status === "playing"
-    ) {
-        dom.drawCountdown.hidden = false;
-        const seconds = Math.max(0, Math.ceil((draws - serverNow()) / 1000));
-        dom.drawCountdown.textContent =
-            seconds > 0 ? `${seconds}s` : "Now";
         dom.drawCountdown.classList.remove("is-expired");
         if (seconds <= 0) dom.drawCountdown.classList.add("is-expired");
     } else {
@@ -1813,7 +1806,7 @@ function announceWinsFromRoom(room) {
     const decisions = collectNewWinAnnouncements(room, state.winSpeechTracker);
     for (const d of decisions) {
         if (!d.announce) continue;
-        speakText(winAnnouncementText(d.name), {
+        speakText(winAnnouncementText(), {
             kind: "win",
             priority: 2,
             meta: {
@@ -2001,31 +1994,31 @@ function claimWindowNote(room) {
 
 function renderClaimWindow(room, note) {
     const mode = normalizeMode(room.mode);
-    const modeMeta = getModeMeta(mode);
     const meta = getRoundMeta(room.round);
-    const roundName = getRoundName(mode, room.round);
     const alreadyWon = Boolean(
         room.roundWinners?.[room.round]?.[state.playerId],
     );
 
     const winners = getRoundWinners(room.roundWinners, room.round);
     const names = winnerNames(winners);
+    const multiWinnerMode = mode !== "classic" && room.multipleWinners !== false;
 
     showFreeze({
         mode: "claimWindow",
         eyebrow: `${meta.name} claim window`,
-        icon: "🪟",
+        icon: "??",
         title: `${names.length} BINGO${names.length === 1 ? "" : "s"} accepted`,
-        message:
-            "Drawing is paused while players finish calling their winning cards.",
+        message: multiWinnerMode
+            ? "Drawing is paused while other players can still call BINGO."
+            : "Drawing is paused. The round ends when the claim window closes.",
         summary: room.roundWinners,
         waiting: !alreadyWon,
     });
 
     dom.playerWaitingNote.hidden = false;
     dom.playerWaitingNote.textContent = alreadyWon
-        ? `Your BINGO is on the board — the window closes in ${note.seconds}s.`
-        : `Your card is a winner — call BINGO before the ${note.seconds}s window closes.`;
+        ? `You've already called BINGO this round ? the window closes in ${note.seconds}s.`
+        : `Your card is a winner ? call BINGO before the ${note.seconds}s window closes.`;
     state.playerLastClaimNote = note;
 }
 
@@ -2057,10 +2050,10 @@ function renderClaimWindowNotice(room) {
     const key = `${room?.gameNumber ?? 1}:${win.round}:${win.openedAt ?? ""}:${win.closesAt ?? ""}`;
     const alreadyWon = Boolean(room?.roundWinners?.[win.round]?.[state.playerId]);
     const noticeText = alreadyWon
-        ? `BINGO accepted! Waiting ${seconds}s for other players...`
+        ? `You've already called BINGO this round. Waiting ${seconds}s for the claim window...`
         : `A player called BINGO! ${seconds}s left to call yours.`;
     const toastText = alreadyWon
-        ? `Your BINGO was accepted! ${seconds}s left for others.`
+        ? `You've already called BINGO this round. ${seconds}s left in the claim window.`
         : `A player called BINGO! ${seconds}s left to call yours.`;
 
     showTopNotice(noticeText, { tone: "warning", key: "claim-window" });
@@ -2279,9 +2272,12 @@ async function callBingo() {
         }
 
         const acceptedNow = Boolean(claimResult.claimWindow || claimResult.winner?.playerId === state.playerId);
-        dom.playerLive.textContent = acceptedNow
-            ? "BINGO accepted! Waiting for the claim window to close."
-            : "BINGO sent! Waiting for the host to verify...";
+        const alreadyAccepted = Boolean(claimResult.winner?.playerId === state.playerId && !claimResult.claimWindow);
+        dom.playerLive.textContent = alreadyAccepted
+            ? "You've already called BINGO this round."
+            : acceptedNow
+              ? "BINGO accepted! Waiting for the claim window to close."
+              : "BINGO sent! Waiting for the host to verify...";
         // The sticky claim-window toast already shows acceptance + countdown,
         // so don't replace it with a short-lived success toast here.
         if (!acceptedNow) {
@@ -2384,6 +2380,24 @@ function closeSettingsSheet({ restoreFocus = true } = {}) {
     }
     state.settingsPreviousFocus = null;
 }
+function syncPlayerMusicToRoom(room = state.room) {
+    if (!state.bgm) return;
+    const music = room?.music;
+    if (!music || typeof music !== "object") {
+        // No host anchor yet; if enabled, just try playing from start.
+        if (state.bgm.isEnabled()) state.bgm.unlock();
+        return;
+    }
+    state.bgm.syncTo(
+        {
+            enabled: music.enabled !== false,
+            positionSec: Number(music.positionSec) || 0,
+            updatedAt: Number(music.updatedAt) || 0,
+        },
+        serverNow(),
+    );
+}
+
 function setupSettingsSheet() {
     dom.playerSettingsBtn?.addEventListener("click", () => {
         recordInteraction("settings-open");
@@ -2437,7 +2451,11 @@ function setupSettingsSheet() {
     });
     dom.muteMusicToggle?.addEventListener("change", () => {
         recordInteraction("mute-music");
-        state.audio?.setMusicMuted?.(Boolean(dom.muteMusicToggle.checked));
+        const muted = Boolean(dom.muteMusicToggle.checked);
+        state.audio?.setMusicMuted?.(muted);
+        state.bgm?.setEnabled?.(!muted);
+        state.bgm?.unlock?.();
+        if (!muted) syncPlayerMusicToRoom(state.room);
     });
     dom.settingsLeaveBtn?.addEventListener("click", () => {
         recordInteraction("leave-click");
@@ -2454,37 +2472,14 @@ function setupSettingsSheet() {
 }
 
 function showRemovedScreen(reason = "left", opts = {}) {
-    const titleText = opts.title || (reason === "left" ? "You left the room" : "Removed from room");
-    const message = opts.message || removalMessage(reason);
-    stopInactivityWatch();
-    closeSettingsSheet({ restoreFocus: false });
-    hideInactivityPrompt(true);
-    try {
-        window.speechSynthesis?.cancel?.();
-    } catch {}
-    detachRoomListeners();
-    clearLocalRoomState(state.roomCode);
-    state.joined = false;
-    state.waitlisted = false;
-    state.roomCode = null;
-    showCodeScreen({ message: "" });
-    // Repurpose the code screen as a clear "left/removed" confirmation.
-    const card = dom.codeScreen?.querySelector(".screen-card");
-    const title = card?.querySelector("h1");
-    const subtitle = card?.querySelector(".screen-subtitle");
-    const eyebrow = card?.querySelector(".screen-eyebrow");
-    if (eyebrow) eyebrow.textContent = reason === "left" ? "Room exit" : "Room update";
-    if (title) title.textContent = titleText;
-    if (subtitle) subtitle.textContent = message;
-    if (dom.codeForm) dom.codeForm.hidden = true;
-    if (dom.codeError) { dom.codeError.textContent = ""; dom.codeError.hidden = true; }
-    const footnote = dom.codeScreen?.querySelector(".screen-footnote");
-    if (footnote) footnote.hidden = true;
-    const backLink = dom.codeScreen?.querySelector(".player-back-link");
-    if (backLink) {
-        backLink.textContent = opts.buttonLabel || "Back to home";
-        backLink.setAttribute("href", "./");
-    }
+    // A removed/left player never sees an intermediate "left/removed" page:
+    // go straight back to the landing page with the reason shown there.
+    leaveRoomLocally({
+        goLanding: true,
+        landingMessage: opts.message || removalMessage(reason),
+        removed: true,
+        removalReason: reason,
+    });
 }
 
 function canRunInactivity(room = state.room) {
@@ -2509,6 +2504,9 @@ function canRunInactivity(room = state.room) {
     const calledBingo = alreadyWon || state.bingoClaimedKey === roundKey;
     if (calledBingo) return false;
 
+    // Waitlisted players are only waiting for a seat; never auto-kick them.
+    if (state.waitlisted || state.screen === "waitlist") return false;
+
     if (
         dom.freezeOverlay &&
         dom.freezeOverlay.hidden === false &&
@@ -2520,11 +2518,7 @@ function canRunInactivity(room = state.room) {
     return Boolean(
         state.roomCode &&
         state.playerId &&
-        (state.joined ||
-            state.waitlisted ||
-            state.screen === "name" ||
-            state.screen === "waitlist" ||
-            state.screen === "game"),
+        (state.joined || state.screen === "name" || state.screen === "game"),
     );
 }
 
@@ -2742,6 +2736,7 @@ function setupInactivityModal() {
 async function init() {
     state.playerId = getPlayerId();
     state.audio = createAudioManager();
+    state.bgm = createBgmController({ role: "player" });
     state.confirmModal = createConfirmModal({ id: "player-confirm" });
     bindEvents();
     setupBoardSheet();
@@ -2766,7 +2761,7 @@ async function init() {
 
     // Re-read after auth so the Firebase anonymous uid becomes the player key.
     state.playerId = getPlayerId();
-    void syncServerClock();
+    startClockSyncLoop();
 
     const requestedCode = normalizeRoomCode(
         new URLSearchParams(window.location.search).get("room"),

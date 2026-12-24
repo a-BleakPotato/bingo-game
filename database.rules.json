@@ -104,14 +104,6 @@
                             ".validate": "!newData.exists() || (newData.hasChildren(['playerId', 'name', 'round', 'claimedAt']) && newData.child('playerId').val() === $playerId && newData.child('name').isString() && newData.child('round').isNumber() && newData.child('claimedAt').isNumber())"
                         }
                     }
-                },
-                "roundLateClaims": {
-                    "$round": {
-                        "$playerId": {
-                            ".write": "auth != null && (data.parent().parent().parent().child('hostId').val() === auth.uid || (data.parent().parent().parent().child('hostAuthUid').isString() && data.parent().parent().parent().child('hostAuthUid').val() === auth.uid))",
-                            ".validate": "!newData.exists() || newData.child('at').isNumber()"
-                        }
-                    }
                 }
             }
         }

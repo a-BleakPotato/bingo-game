@@ -9,6 +9,7 @@ import { getElapsedMs, formatElapsed } from "./elapsed.js";
 import { requestFullscreenSafe, setupFullscreenToggle } from "./fullscreen.js";
 import { createConfirmModal } from "./modal.js";
 import { isEditableTarget, shouldHandleShortcut } from "./shortcuts.js";
+import { createBgmController } from "./audio.js";
 import {
     DEFAULT_INTERVAL_SEC,
     HOST_GRACE_MS,
@@ -90,6 +91,7 @@ const dom = {
     drawBtn: $("drawBtn"),
     startAutoBtn: $("startAutoBtn"),
     pauseBtn: $("pauseBtn"),
+    intervalControl: $("intervalControl"),
     intervalRange: $("intervalRange"),
     intervalValue: $("intervalValue"),
     intervalHint: $("intervalHint"),
@@ -109,6 +111,9 @@ const dom = {
     patternHint: $("patternHint"),
     randomPatternBtn: $("randomPatternBtn"),
     clearPatternBtn: $("clearPatternBtn"),
+    multipleWinnersRow: $("multipleWinnersRow"),
+    multipleWinnersToggle: $("multipleWinnersToggle"),
+    multipleWinnersNote: $("multipleWinnersNote"),
     drawModeValue: $("drawModeValue"),
     drawModeToggle: $("drawModeToggle"),
     closeRoomBtn: $("closeRoomBtn"),
@@ -117,7 +122,6 @@ const dom = {
     overlayTitle: $("overlayTitle"),
     overlayMessage: $("overlayMessage"),
     summaryList: $("summaryList"),
-    claimWindowNote: $("claimWindowNote"),
     claimWinnerList: $("claimWinnerList"),
     overlayPatternPreview: $("overlayPatternPreview"),
     overlayPatternGrid: $("overlayPatternGrid"),
@@ -138,6 +142,13 @@ const dom = {
     announcerRateValue: $("announcerRateValue"),
     announcerTestBtn: $("announcerTestBtn"),
     announcerUnsupported: $("announcerUnsupported"),
+    musicToggle: $("musicToggle"),
+    musicIcon: $("musicIcon"),
+    musicToggleLabel: $("musicToggleLabel"),
+    musicControls: $("musicControls"),
+    musicVolume: $("musicVolume"),
+    musicVolumeValue: $("musicVolumeValue"),
+    musicHint: $("musicHint"),
     settingsBtn: $("settingsBtn"),
     settingsDrawer: $("settingsDrawer"),
     settingsBackdrop: $("settingsBackdrop"),
@@ -177,7 +188,7 @@ const state = {
     processingClaimRequests: false,
     handledClaimRequestKeys: new Set(),
     claimWindowTimer: null,
-    claimWindowToastKey: '',
+    claimWindowToastKey: "",
     joinRenderedFor: null,
     qrToken: 0,
     closing: false,
@@ -195,8 +206,10 @@ const state = {
     patternButtons: [],
     modeDraft: null,
     patternDraft: [],
+    multipleWinnersDraft: true,
     startingAnotherGame: false,
     announcer: null,
+    bgm: null,
     drawLockUntil: 0,
     drawLockTimer: null,
     serverOffset: 0,
@@ -259,8 +272,11 @@ function requiredWinnerCount(room) {
     const players = Object.values(room?.players ?? {}).filter(
         (player) => player && typeof player === "object",
     );
-    if (players.length === 0) return 1;
-    return Math.max(1, Math.min(3, players.length));
+    const active = players.length || 1;
+    if (normalizeMode(room?.mode) !== "classic" && room?.multipleWinners === false) {
+        return 1;
+    }
+    return Math.max(1, Math.min(3, active));
 }
 
 function currentWinners(room, round = room?.round) {
@@ -292,6 +308,18 @@ async function syncServerClock() {
     } catch {
         // Keep the last offset; the backend still owns the real timestamps.
     }
+}
+
+function startClockSyncLoop() {
+    if (state.clockSyncTimer) return;
+    void syncServerClock();
+    setTimeout(() => {
+        void syncServerClock();
+    }, 1500);
+    state.clockSyncTimer = setInterval(() => {
+        if (document.hidden) return;
+        void syncServerClock();
+    }, 15000);
 }
 
 function formatRate(value) {
@@ -454,8 +482,15 @@ function setupPatternEditor() {
             state.modeDraft = normalizeMode(button.dataset.mode);
             if (state.modeDraft !== "pattern") state.patternDraft = [];
             void persistModeDraft();
-            renderModePicker(room);
+            renderModePicker(state.room);
         });
+    });
+
+    dom.multipleWinnersToggle?.addEventListener("change", () => {
+        if (!state.room || state.room.status !== "lobby") return;
+        state.multipleWinnersDraft = dom.multipleWinnersToggle.checked;
+        void persistModeDraft();
+        renderModePicker(state.room);
     });
 }
 
@@ -510,6 +545,68 @@ function setupSettings() {
             first.focus();
         }
     });
+}
+
+function setupHostMusic() {
+    const bgm = createBgmController({ role: "host" });
+    state.bgm = bgm;
+
+    const render = (snapshot) => {
+        if (!dom.musicToggle) return;
+        dom.musicToggle.classList.toggle("is-off", !snapshot.enabled);
+        dom.musicToggle.setAttribute("aria-pressed", String(snapshot.enabled));
+        dom.musicToggle.setAttribute(
+            "aria-label",
+            snapshot.enabled ? "Turn music off" : "Turn music on",
+        );
+        if (dom.musicIcon) dom.musicIcon.textContent = snapshot.enabled ? "?" : "?";
+        if (dom.musicToggleLabel) dom.musicToggleLabel.textContent = snapshot.enabled ? "On" : "Off";
+        if (dom.musicVolume) dom.musicVolume.value = String(Math.round(snapshot.volume * 100));
+        if (dom.musicVolumeValue) dom.musicVolumeValue.textContent = `${Math.round(snapshot.volume * 100)}%`;
+    };
+
+    bgm.onChange(render);
+    render(bgm.getState());
+
+    const unlockMusic = () => {
+        bgm.unlock();
+        document.removeEventListener("pointerdown", unlockMusic);
+        document.removeEventListener("keydown", unlockMusic);
+    };
+    document.addEventListener("pointerdown", unlockMusic, { passive: true, once: true });
+    document.addEventListener("keydown", unlockMusic, { once: true });
+
+    dom.musicToggle?.addEventListener("click", () => {
+        bgm.unlock();
+        const enabled = bgm.toggle();
+        void syncRoomMusicState({ enabled, reanchor: true });
+    });
+
+    dom.musicVolume?.addEventListener("input", () => {
+        bgm.setVolumePercent(dom.musicVolume.value);
+    });
+}
+
+async function syncRoomMusicState({ enabled, reanchor = false } = {}) {
+    if (!state.roomCode || state.closing || state.fatal || !state.bgm) return;
+    const shouldEnable = typeof enabled === "boolean" ? enabled : state.bgm.isEnabled();
+    // Host is the sync authority: publish current anchor (position + server time).
+    const anchor = state.bgm.getAnchor(serverNow());
+    const music = {
+        enabled: shouldEnable,
+        positionSec: anchor.positionSec,
+        updatedAt: anchor.updatedAt,
+        track: "/audio/bgm/elevator-music.mp3",
+    };
+    // Re-anchor on explicit toggles/start; harmless otherwise.
+    if (!reanchor && state.room?.music && typeof state.room.music === "object") {
+        // still write the latest anchor to keep position reasonably fresh when called intentionally
+    }
+    try {
+        await backend.update(`rooms/${state.roomCode}`, { music });
+    } catch {
+        // Non-fatal: local playback still works; players may resync on next update.
+    }
 }
 
 function setupAnnouncer() {
@@ -582,7 +679,10 @@ function setupAnnouncer() {
         document.removeEventListener("pointerdown", unlockAnnouncer);
         document.removeEventListener("keydown", unlockAnnouncer);
     };
-    document.addEventListener("pointerdown", unlockAnnouncer, { passive: true, once: true });
+    document.addEventListener("pointerdown", unlockAnnouncer, {
+        passive: true,
+        once: true,
+    });
     document.addEventListener("keydown", unlockAnnouncer, { once: true });
 
     render(announcer.getState());
@@ -619,8 +719,9 @@ async function persistModeDraft() {
     const mode = normalizeMode(state.modeDraft);
     const pattern =
         mode === "pattern" ? normalizePattern(state.patternDraft) : [];
+    const multipleWinners = state.multipleWinnersDraft !== false;
     try {
-        await backend.update(`rooms/${state.roomCode}`, { mode, pattern });
+        await backend.update(`rooms/${state.roomCode}`, { mode, pattern, multipleWinners });
     } catch {
         showToast("Could not save the game mode. Try again.", "error");
     }
@@ -640,9 +741,12 @@ function showToast(message, tone = "info", opts = {}) {
     dom.hostToast.dataset.tone = tone;
     dom.hostToast.classList.add("is-visible");
     if (!sticky) {
-        state.toastTimer = setTimeout(() => {
-            dom.hostToast.classList.remove("is-visible");
-        }, Math.max(0, durationMs));
+        state.toastTimer = setTimeout(
+            () => {
+                dom.hostToast.classList.remove("is-visible");
+            },
+            Math.max(0, durationMs),
+        );
     } else {
         state.toastTimer = null;
     }
@@ -697,7 +801,13 @@ function startHostHeartbeat() {
 
     const interval = Math.max(1000, Math.floor(HOST_GRACE_MS / 3));
     state.heartbeatTimer = setInterval(() => {
-        if (!state.roomCode || state.closing || state.fatal || state.skipUnloadGuard) return;
+        if (
+            !state.roomCode ||
+            state.closing ||
+            state.fatal ||
+            state.skipUnloadGuard
+        )
+            return;
         void Promise.resolve(
             backend.heartbeatHost?.(state.roomCode, state.hostId),
         ).catch(() => {});
@@ -738,6 +848,7 @@ async function createRoom() {
             status: "lobby",
             mode: "classic",
             pattern: [],
+            multipleWinners: true,
             gameNumber: 1,
             round: 1,
             playerCount: 0,
@@ -755,8 +866,13 @@ async function createRoom() {
             claimWindow: null,
             claimRequests: {},
             roundWinners: {},
-            roundLateClaims: {},
             waitlist: {},
+            music: {
+                enabled: true,
+                positionSec: 0,
+                updatedAt: createdAt,
+                track: "/audio/bgm/elevator-music.mp3",
+            },
             startedAt: null,
             pausedAt: null,
             pausedTotalMs: 0,
@@ -857,6 +973,7 @@ function attachRoom(code) {
     state.gameNumber = null;
     state.modeDraft = null;
     state.patternDraft = [];
+    state.multipleWinnersDraft = true;
 
     const url = new URL(window.location.href);
     if (url.searchParams.get("room") !== code) {
@@ -885,6 +1002,8 @@ function attachRoom(code) {
     // Push the host's saved announcer settings to the new/reclaimed room so
     // players can match the voice even if the host never touches the picker.
     void syncRoomAnnouncerSettings();
+    // Publish a fresh music anchor so joining players can sync to host timestamp.
+    void syncRoomMusicState({ enabled: state.bgm?.isEnabled?.() ?? true, reanchor: true });
 }
 
 function handleRoomSnapshot(room) {
@@ -906,6 +1025,13 @@ function handleRoomSnapshot(room) {
     if (state.modeDraft === null) {
         state.modeDraft = normalizeMode(room.mode);
         state.patternDraft = normalizePattern(room.pattern);
+        state.multipleWinnersDraft = room.multipleWinners !== false;
+    }
+    // Keep draft in sync with room outside lobby so the locked card reflects reality.
+    if (room.status !== "lobby") {
+        state.modeDraft = normalizeMode(room.mode);
+        state.patternDraft = normalizePattern(room.pattern);
+        state.multipleWinnersDraft = room.multipleWinners !== false;
     }
 
     const gameNumber = Number(room?.gameNumber ?? 1);
@@ -1027,6 +1153,22 @@ function renderModePicker(room) {
             ? "Pick at least one cell besides the free center so the game can’t be won instantly."
             : "Tap cells to build a pattern. The free center counts if selected.";
 
+    const showMultiWinnerRule = mode !== "classic";
+    if (dom.multipleWinnersRow) {
+        dom.multipleWinnersRow.hidden = !showMultiWinnerRule;
+        dom.multipleWinnersRow.classList.toggle("is-disabled", !inLobby);
+    }
+    if (dom.multipleWinnersToggle) {
+        dom.multipleWinnersToggle.checked = state.multipleWinnersDraft !== false;
+        dom.multipleWinnersToggle.disabled = !inLobby || !showMultiWinnerRule;
+    }
+    if (dom.multipleWinnersNote) {
+        dom.multipleWinnersNote.textContent =
+            state.multipleWinnersDraft !== false
+                ? "Line/Blackout/Pattern: first BINGO opens a 10s window. Round ends when 3 winners claim (or everyone has). If fewer than 3, play resumes."
+                : "Line/Blackout/Pattern: first BINGO opens a 10s window. When it closes, the round ends with whoever called BINGO (even 1).";
+    }
+
     const playerCount = Number(
         room.playerCount ?? Object.keys(room.players ?? {}).length,
     );
@@ -1115,9 +1257,13 @@ function renderRound(room) {
         return;
     }
 
-    dom.roundKicker.textContent = singleRound ? "Single-round game" : meta.kicker;
+    dom.roundKicker.textContent = singleRound
+        ? "Single-round game"
+        : meta.kicker;
     dom.roundName.textContent = roundName;
-    dom.roundDescription.textContent = singleRound ? modeMeta.description : meta.description;
+    dom.roundDescription.textContent = singleRound
+        ? modeMeta.description
+        : meta.description;
 }
 
 function renderPlayers(room) {
@@ -1145,7 +1291,7 @@ function renderPlayers(room) {
     if (dom.lobbyPlayerCount)
         dom.lobbyPlayerCount.textContent = `${count}/${MAX_PLAYERS}`;
     if (dom.lobbyPlayerMeta)
-        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} ? ${seatsOpen} seats open`;
+        dom.lobbyPlayerMeta.textContent = `Waitlist ${waitlist.length} | ${seatsOpen} seats open`;
 
     const status = room.status;
     const canKickAll =
@@ -1324,7 +1470,7 @@ function renderCurrentBall(room) {
             : room.status === "roundOver"
               ? "The round is in the books."
               : `${ballNumber} of 75 called.`;
-    dom.currentBallNote.textContent = `${formatBall(current.number)} ? ${suffix}`;
+    dom.currentBallNote.textContent = `${suffix}`;
 }
 
 function renderHistory(room) {
@@ -1424,13 +1570,14 @@ function renderControls(room) {
         !state.fatal &&
         !state.closing;
     dom.startGameBtn.disabled = !canStartLobby;
-    dom.startGameBtn.title = status !== "lobby"
-        ? ""
-        : playerCount === 0
-          ? "Wait for at least one player to join."
-          : mode === "pattern" && pattern.length === 0
-            ? "Choose a pattern first."
-            : "";
+    dom.startGameBtn.title =
+        status !== "lobby"
+            ? ""
+            : playerCount === 0
+              ? "Wait for at least one player to join."
+              : mode === "pattern" && pattern.length === 0
+                ? "Choose a pattern first."
+                : "";
 
     dom.drawBtn.disabled = !controls.manualDrawEnabled;
     dom.drawBtn.title =
@@ -1470,6 +1617,9 @@ function renderControls(room) {
             button.setAttribute("aria-pressed", String(active));
             button.disabled = status === "finished" || state.fatal;
         });
+    if (dom.intervalControl) {
+        dom.intervalControl.hidden = drawMode === "manual";
+    }
 
     const serverInterval = clampIntervalSec(
         room.timer?.intervalSec ?? DEFAULT_INTERVAL_SEC,
@@ -1479,14 +1629,15 @@ function renderControls(room) {
     }
     dom.intervalValue.textContent = `${clampIntervalSec(dom.intervalRange.value)}s`;
     dom.intervalRange.disabled = status === "finished" || state.fatal;
-    dom.intervalHint.textContent =
-        drawMode === "auto"
-            ? "The next ball drops when the timer ends."
-            : "Used when auto-draw is running. Manual mode has no timer.";
+    dom.intervalHint.textContent = "The next ball drops when the timer ends.";
 
     if (claimWindowOpen(room)) {
         const count = currentWinners(room).length;
-        dom.controlHint.textContent = `Claim window open — ${count}/${requiredWinnerCount(room)} winners accepted. Drawing is paused until it closes.`;
+        const mode = normalizeMode(room.mode);
+        const multi = mode !== "classic" && room.multipleWinners !== false;
+        dom.controlHint.textContent = multi
+            ? `Claim window open — ${count}/${requiredWinnerCount(room)} winners accepted. Drawing is paused until it closes.`
+            : `Claim window open — ${count} winner${count === 1 ? "" : "s"} accepted. The round ends when the window closes.`;
     } else if (claimWindowPending(room)) {
         dom.controlHint.textContent = "Closing the claim window…";
     } else if (status === "lobby") {
@@ -1568,7 +1719,6 @@ function hideOverlayExtras() {
     dom.summaryList.replaceChildren();
     dom.summaryList.classList.remove("is-winners-only");
     dom.summaryList.hidden = true;
-    dom.claimWindowNote.hidden = true;
     if (dom.claimWinnerList) {
         dom.claimWinnerList.hidden = true;
         dom.claimWinnerList.replaceChildren();
@@ -1599,14 +1749,13 @@ function renderOverlay(room) {
         dom.winnerOverlay.hidden = false;
         hideOverlayExtras();
         dom.overlayEyebrow.textContent = `${meta.name} claim window`;
-        dom.overlayTitle.textContent = names.length > 0
-            ? `BINGO called! ${seconds}s to claim`
-            : "BINGO claim window";
+        dom.overlayTitle.textContent =
+            names.length > 0
+                ? `BINGO called! ${seconds}s to claim`
+                : "BINGO claim window";
         dom.overlayMessage.textContent =
             "Drawing is paused. Other eligible players can still call BINGO.";
-        dom.claimWindowNote.hidden = false;
-        // Toast carries the countdown; the overlay intentionally has no winner list.
-        dom.claimWindowNote.textContent = `Window closes in ${seconds}s`;
+        // The centered title is the only timer on this overlay.
         return;
     }
 
@@ -1638,8 +1787,7 @@ function renderOverlay(room) {
             );
             dom.overlayEyebrow.textContent = `${modeMeta.name} game`;
             dom.overlayTitle.textContent = "That's a wrap!";
-            dom.overlayMessage.textContent =
-                `Here are the players who won ${modeMeta.name}.`;
+            dom.overlayMessage.textContent = `Here are the players who won ${modeMeta.name}.`;
             renderWinnerNames(finalNames);
             if (mode === "pattern") {
                 renderMiniPattern(dom.overlayPatternGrid, room.pattern);
@@ -1660,8 +1808,11 @@ function renderOverlay(room) {
                     ? "One line down, one round in the books. Cards and calls carry into DOUBLE."
                     : "Two lines, several winners. BLACKOUT is next — every space on the card.";
             dom.overlayNextBtn.hidden = !nextMeta;
-            if (nextMeta) dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
-            dom.summaryList.replaceChildren(...makeSummaryRows(room.roundWinners));
+            if (nextMeta)
+                dom.overlayNextBtn.textContent = `Start ${nextMeta.name}`;
+            dom.summaryList.replaceChildren(
+                ...makeSummaryRows(room.roundWinners),
+            );
             dom.summaryList.hidden = false;
             return;
         }
@@ -1671,8 +1822,7 @@ function renderOverlay(room) {
             hideOverlayExtras();
             dom.overlayEyebrow.textContent = `${modeMeta.name} game`;
             dom.overlayTitle.textContent = "That's a wrap!";
-            dom.overlayMessage.textContent =
-                `Here are the players who won ${modeMeta.name}.`;
+            dom.overlayMessage.textContent = `Here are the players who won ${modeMeta.name}.`;
             dom.overlayCloseBtn.hidden = false;
             renderWinnerNames(names);
             if (mode === "pattern") {
@@ -1708,10 +1858,7 @@ function updateCountdown() {
     dom.countdownCard.classList.remove("is-live", "is-paused", "is-claim");
     if (claimWindowOpen(room)) {
         const closesAt = Number(room.claimWindow?.closesAt);
-        const seconds = Math.max(
-            0,
-            Math.ceil((closesAt - serverNow()) / 1000),
-        );
+        const seconds = Math.max(0, Math.ceil((closesAt - serverNow()) / 1000));
         dom.countdownCard.hidden = false;
         dom.countdownCaption.textContent = "Claim window";
         dom.countdownValue.textContent = `${seconds}s`;
@@ -1934,14 +2081,9 @@ async function drawBall(source = "manual") {
                 room.timer?.intervalSec ??
                 DEFAULT_INTERVAL_SEC,
         );
-        const result =
-            startedAutoThisAction
-                ? await backend.startAutoDraw(
-                      state.roomCode,
-                      chosen,
-                      intervalSec,
-                  )
-                : await backend.drawBall(state.roomCode, chosen, intervalSec);
+        const result = startedAutoThisAction
+            ? await backend.startAutoDraw(state.roomCode, chosen, intervalSec)
+            : await backend.drawBall(state.roomCode, chosen, intervalSec);
 
         if (result.ok) {
             state.pool = state.pool.filter((number) => number !== chosen);
@@ -1955,7 +2097,11 @@ async function drawBall(source = "manual") {
         } else {
             // If we optimistically started auto-running before the server
             // confirmed the first draw, roll that back so the UI doesn't get stuck.
-            if (startedAutoThisAction && state.room?.autoRunning && !state.room?.current) {
+            if (
+                startedAutoThisAction &&
+                state.room?.autoRunning &&
+                !state.room?.current
+            ) {
                 state.room = {
                     ...state.room,
                     autoRunning: false,
@@ -1981,7 +2127,11 @@ async function drawBall(source = "manual") {
         }
     } catch (error) {
         console.error("[host] drawBall failed", error);
-        if (startedAutoThisAction && state.room?.autoRunning && !state.room?.current) {
+        if (
+            startedAutoThisAction &&
+            state.room?.autoRunning &&
+            !state.room?.current
+        ) {
             state.room = {
                 ...state.room,
                 autoRunning: false,
@@ -2028,14 +2178,22 @@ async function startGame() {
     void requestFullscreenSafe();
 
     try {
-        const result = await backend.startGame(state.roomCode, mode, pattern);
+        const result = await backend.startGame(
+            state.roomCode,
+            mode,
+            pattern,
+            state.multipleWinnersDraft !== false,
+        );
 
         if (result.ok) {
             state.handledClaimRequestKeys.clear();
+            state.bgm?.unlock();
+            // (Re)anchor music at game start so players can sync to the host's position.
+            void syncRoomMusicState({ enabled: state.bgm?.isEnabled?.() ?? true, reanchor: true });
             showToast(
                 room.drawMode === "manual"
-                    ? "The room is live. Press Draw when you’re ready for the first ball."
-                    : "The room is live. Press Start Auto Draw when you’re ready for the first ball.",
+                    ? "The room is live. Press Draw when you're ready for the first ball."
+                    : "The room is live. Press Start Auto Draw when you're ready for the first ball.",
                 "success",
             );
         } else if (result.error === "pattern") {
@@ -2301,10 +2459,11 @@ async function copyJoinLink(btn) {
 
 function renderClaimWindowToast(room) {
     const win = room?.claimWindow;
-    const active = claimWindowOpen(room) && normalizeMode(room?.mode) !== 'classic';
+    const active =
+        claimWindowOpen(room) && normalizeMode(room?.mode) !== "classic";
     if (!active) {
         if (state.claimWindowToastKey) {
-            state.claimWindowToastKey = '';
+            state.claimWindowToastKey = "";
             hideToast();
             flushQueuedToast();
         }
@@ -2312,16 +2471,16 @@ function renderClaimWindowToast(room) {
     }
     const closesAt = Number(win.closesAt);
     const seconds = Math.max(0, Math.ceil((closesAt - serverNow()) / 1000));
-    const key = `${room?.gameNumber ?? 1}:${room?.round ?? 0}:${win.openedAt ?? ''}:${win.closesAt ?? ''}`;
+    const key = `${room?.gameNumber ?? 1}:${room?.round ?? 0}:${win.openedAt ?? ""}:${win.closesAt ?? ""}`;
     const message = `BINGO called! ${seconds}s claim window open.`;
     if (state.claimWindowToastKey !== key) {
         state.claimWindowToastKey = key;
-        showToast(message, 'info', { sticky: true, claimToast: true });
+        showToast(message, "info", { sticky: true, claimToast: true });
     } else {
         // Keep countdown fresh without restarting the toast timer.
         dom.hostToast.textContent = message;
-        dom.hostToast.dataset.tone = 'info';
-        dom.hostToast.classList.add('is-visible');
+        dom.hostToast.dataset.tone = "info";
+        dom.hostToast.classList.add("is-visible");
     }
 }
 
@@ -2329,7 +2488,7 @@ function scheduleHostClaimClose(room) {
     clearTimeout(state.claimWindowTimer);
     state.claimWindowTimer = null;
     const win = room?.claimWindow;
-    if (!win || typeof win !== 'object' || win.status === 'closed') return;
+    if (!win || typeof win !== "object" || win.status === "closed") return;
     const closesAt = Number(win.closesAt);
     if (!Number.isFinite(closesAt)) return;
 
@@ -2344,13 +2503,37 @@ async function closeHostClaimWindow() {
     if (!state.roomCode || state.closing || state.fatal) return;
     try {
         const result = await backend.closeClaimWindow(state.roomCode);
-        if (!result?.ok || result.error === 'no-window') return;
-        const names = (result.winners ?? []).map((winner) => winner?.name).filter(Boolean);
+        if (!result?.ok && result?.error !== "no-window") {
+            const win = state.room?.claimWindow;
+            if (win && typeof win === "object" && win.status !== "closed") {
+                clearTimeout(state.claimWindowTimer);
+                state.claimWindowTimer = setTimeout(() => {
+                    state.claimWindowTimer = null;
+                    void closeHostClaimWindow();
+                }, 1500);
+            }
+            return;
+        }
+        if (!result?.ok || result.error === "no-window") return;
+        const names = (result.winners ?? [])
+            .map((winner) => winner?.name)
+            .filter(Boolean);
         if (names.length > 0 && result.finalized) {
-            showToast(`Winners locked in: ${names.join(', ')}.`, 'success');
+            showToast(`Winners locked in: ${names.join(", ")}.`, "success");
         }
     } catch {
-        showToast('Could not close the claim window. Trying again shortly.', 'error');
+        showToast(
+            "Could not close the claim window. Trying again shortly.",
+            "error",
+        );
+        const win = state.room?.claimWindow;
+        if (win && typeof win === "object" && win.status !== "closed") {
+            clearTimeout(state.claimWindowTimer);
+            state.claimWindowTimer = setTimeout(() => {
+                state.claimWindowTimer = null;
+                void closeHostClaimWindow();
+            }, 1500);
+        }
     }
 }
 
@@ -2361,7 +2544,7 @@ function requestKey(room, playerId) {
         Number(room?.round ?? 0),
         playerId,
         Number(request?.requestedAt ?? 0),
-    ].join(':');
+    ].join(":");
 }
 
 async function rejectRequest(playerId, reason) {
@@ -2373,19 +2556,19 @@ async function rejectRequest(playerId, reason) {
         // The next snapshot will retry if the request is still present.
         state.handledClaimRequestKeys.delete(key);
     }
-    showToast(reason, 'error');
+    showToast(reason, "error");
 }
 
 async function maybeHandleClaimRequests(room) {
-    if (backend?.name !== 'firebase' || state.processingClaimRequests) return;
+    if (backend?.name !== "firebase" || state.processingClaimRequests) return;
     const requests = room?.claimRequests;
-    if (!requests || typeof requests !== 'object' || state.closing) return;
+    if (!requests || typeof requests !== "object" || state.closing) return;
 
     const pending = Object.keys(requests).filter((playerId) => {
         const request = requests[playerId];
         return (
             request &&
-            typeof request === 'object' &&
+            typeof request === "object" &&
             !state.handledClaimRequestKeys.has(requestKey(room, playerId))
         );
     });
@@ -2403,7 +2586,10 @@ async function maybeHandleClaimRequests(room) {
 
             const round = Number(latest.round);
             if (Number(request.round) !== round) {
-                await rejectRequest(playerId, 'That BINGO was for a different round.');
+                await rejectRequest(
+                    playerId,
+                    "That BINGO was for a different round.",
+                );
                 continue;
             }
             if (hasWinner(latest, playerId, round)) {
@@ -2411,17 +2597,26 @@ async function maybeHandleClaimRequests(room) {
                 continue;
             }
             if (claimWindowExpired(latest)) {
-                await rejectRequest(playerId, 'That BINGO arrived after the claim window closed.');
+                await rejectRequest(
+                    playerId,
+                    "That BINGO arrived after the claim window closed.",
+                );
                 continue;
             }
-            if (latest.status !== 'playing') {
-                await rejectRequest(playerId, 'BINGO claims are closed for this round.');
+            if (latest.status !== "playing") {
+                await rejectRequest(
+                    playerId,
+                    "BINGO claims are closed for this round.",
+                );
                 continue;
             }
 
             const player = latest.players?.[playerId];
             if (!player) {
-                await rejectRequest(playerId, 'That player is no longer in the room.');
+                await rejectRequest(
+                    playerId,
+                    "That player is no longer in the room.",
+                );
                 continue;
             }
 
@@ -2436,7 +2631,7 @@ async function maybeHandleClaimRequests(room) {
             if (!validation.valid) {
                 await rejectRequest(
                     playerId,
-                    validation.reason || 'That BINGO was not valid.',
+                    validation.reason || "That BINGO was not valid.",
                 );
                 continue;
             }
@@ -2452,8 +2647,8 @@ async function maybeHandleClaimRequests(room) {
             } else {
                 state.handledClaimRequestKeys.delete(key);
                 showToast(
-                    'That BINGO changed before it could be accepted. Trying again.',
-                    'info',
+                    "That BINGO changed before it could be accepted. Trying again.",
+                    "info",
                 );
             }
         }
@@ -2464,7 +2659,8 @@ async function maybeHandleClaimRequests(room) {
 
 function claimWindowExpired(room) {
     const win = room?.claimWindow;
-    if (!win || typeof win !== 'object' || win.status === 'closed') return false;
+    if (!win || typeof win !== "object" || win.status === "closed")
+        return false;
     const closesAt = Number(win.closesAt);
     return Number.isFinite(closesAt) && closesAt <= serverNow();
 }
@@ -2635,20 +2831,23 @@ async function closeRoom() {
     try {
         const result = await backend.closeRoom(roomCode, state.hostId);
         if (result && result.ok === false) {
-            const err = new Error(result.error || 'close-failed');
-            err.code = result.error || 'close-failed';
+            const err = new Error(result.error || "close-failed");
+            err.code = result.error || "close-failed";
             throw err;
         }
     } catch (error) {
-        console.error('[host] closeRoom failed', error);
-        const code = String(error?.code || error?.message || '').toLowerCase();
-        if (code.includes('permission')) {
+        console.error("[host] closeRoom failed", error);
+        const code = String(error?.code || error?.message || "").toLowerCase();
+        if (code.includes("permission")) {
             showToast(
                 "This room can't be closed by this host session (Firebase permission denied). If it's a legacy/stale room, wait for auto-cleanup or remove it once in Firebase Console. Also make sure the latest database.rules.json is published.",
-                'error',
+                "error",
             );
         } else {
-            showToast('Could not fully close the room in the database. Try again.', 'error');
+            showToast(
+                "Could not fully close the room in the database. Try again.",
+                "error",
+            );
         }
         state.closing = false;
         state.skipUnloadGuard = false;
@@ -2929,6 +3128,7 @@ async function init() {
     setupPatternEditor();
     setupSettings();
     setupAnnouncer();
+    setupHostMusic();
     updateLanWarning();
     state.confirmModal = createConfirmModal({ id: "host-confirm" });
     state.fullscreenButton = setupFullscreenToggle();
@@ -2940,7 +3140,8 @@ async function init() {
         // Firebase identities come from auth, so resolve the host id only after
         // the backend (and its anonymous sign-in) is ready.
         state.hostId = getHostId();
-        if (backend?.name === 'firebase') {
+        startClockSyncLoop();
+        if (backend?.name === "firebase") {
             void backend.sweepStaleRooms?.().catch(() => {});
         }
         await detectPublicOrigin();

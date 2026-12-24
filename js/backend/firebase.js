@@ -98,18 +98,41 @@ export async function createFirebaseBackend(role = 'host') {
   }, 60_000).unref?.();
 
   let clockOffset = 0;
+  let clockOffsetReady = false;
+  let resolveClockOffsetReady;
+  const clockOffsetReadyPromise = new Promise((resolve) => {
+    resolveClockOffsetReady = resolve;
+  });
+  const markClockOffsetReady = () => {
+    if (clockOffsetReady) return;
+    clockOffsetReady = true;
+    resolveClockOffsetReady();
+  };
   onValue(
     ref(db, '.info/serverTimeOffset'),
     (snapshot) => {
       clockOffset = Number(snapshot.val()) || 0;
+      markClockOffsetReady();
     },
-    () => {},
+    () => {
+      markClockOffsetReady();
+    },
   );
 
   let presence = null;
 
   function serverNow() {
     return Date.now() + clockOffset;
+  }
+
+  async function serverTime() {
+    if (!clockOffsetReady) {
+      await Promise.race([
+        clockOffsetReadyPromise,
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
+    return serverNow();
   }
 
   function winnersArray(room, round = room?.round) {
@@ -137,37 +160,22 @@ export async function createFirebaseBackend(role = 'host') {
     return Number.isFinite(closesAt) && closesAt <= serverNow();
   }
 
-  function isLateClaimant(room, playerId, round = room?.round) {
-    return Boolean(room?.roundLateClaims?.[round]?.[playerId]);
-  }
 
-  function lateClaimUpdates(room, round, timestamp) {
-    const updates = {};
-    for (const [playerId, player] of Object.entries(room?.players ?? {})) {
-      if (!player || typeof player !== 'object') continue;
-      if (hasWinner(room, playerId, round)) continue;
-      const validation = validateClaim({
-        card: player.card,
-        marks: player.marks,
-        drawn: room.drawn,
-        round,
-        mode: room.mode,
-        pattern: room.pattern,
-      });
-      if (validation.valid) {
-        updates[`roundLateClaims/${round}/${playerId}`] = { at: timestamp };
-      }
-    }
-    return updates;
-  }
 
   function activePlayerCount(room) {
     return Object.values(room?.players ?? {}).filter((p) => p && typeof p === 'object').length;
   }
 
+  function isMultipleWinnersEnabled(room) {
+    return room?.multipleWinners !== false;
+  }
+
   function requiredWinners(room) {
     const active = activePlayerCount(room);
     if (active <= 0) return 1;
+    if (normalizeMode(room?.mode) !== 'classic' && !isMultipleWinnersEnabled(room)) {
+      return 1;
+    }
     return Math.max(1, Math.min(MIN_WINNERS_PER_ROUND, active));
   }
 
@@ -512,20 +520,24 @@ export async function createFirebaseBackend(role = 'host') {
   }
   async function claimRound(roomCode, playerId, round) {
     const roomCodeNorm = roomCode;
-    const room = await getPath(`rooms/${roomCodeNorm}`);
+    let room = await getPath(`rooms/${roomCodeNorm}`);
     if (!room) return { ok: false, error: 'missing' };
     const roundNum = Number(room.round);
     if (Number(round) !== roundNum) return { ok: false, error: 'round' };
     const mode = normalizeMode(room.mode);
     const multiWinnerMode = mode !== 'classic';
 
+    // If the previous window expired but hasn't been finalized yet, close it
+    // now so a valid late click can open a fresh window when play resumes.
     if (claimWindowExpired(room) && Number(room.claimWindow?.round) === roundNum) {
-      return { ok: false, error: 'late' };
+      await closeClaimWindow(roomCodeNorm);
+      room = await getPath(`rooms/${roomCodeNorm}`);
+      if (!room) return { ok: false, error: 'missing' };
     }
+
     if (room.status !== 'playing' && !claimWindowOpen(room)) return { ok: false, error: 'not-playing' };
     if (room.status === 'paused') return { ok: false, error: 'paused' };
     if (hasWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
-    if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
 
     const player = room.players?.[playerId];
     if (!player) return { ok: false, error: 'player' };
@@ -589,10 +601,17 @@ export async function createFirebaseBackend(role = 'host') {
     const roundNum = Number(room.round);
     if (Number(request.round) !== roundNum) return { ok: false, error: 'round' };
     if (hasWinner(room, playerId, roundNum)) return { ok: false, error: 'already-won' };
-    if (isLateClaimant(room, playerId, roundNum)) return { ok: false, error: 'late' };
     if (claimWindowExpired(room) && Number(room.claimWindow?.round) === roundNum) {
-      await removeAt(ref(db, `rooms/${roomCodeNorm}/claimRequests/${playerId}`)).catch(() => {});
-      return { ok: false, error: 'late' };
+      // Finalize the expired window first; if play resumes, accept below by
+      // opening a fresh window (the host will re-process this request).
+      await closeClaimWindow(roomCodeNorm);
+      const after = await getPath(`rooms/${roomCodeNorm}`);
+      if (!after || after.status !== 'playing') {
+        await removeAt(ref(db, `rooms/${roomCodeNorm}/claimRequests/${playerId}`)).catch(() => {});
+        return { ok: false, error: 'not-playing' };
+      }
+      // fall through to accept on the resumed round
+      Object.assign(room, after);
     }
     const player = room.players?.[playerId];
     if (!player) return { ok: false, error: 'player' };
@@ -663,7 +682,6 @@ export async function createFirebaseBackend(role = 'host') {
     const finished = enough && isGameComplete({ mode: room.mode, round: roundNum });
     const nowMs = serverNow();
     const patch = {
-      ...lateClaimUpdates(room, roundNum, nowMs),
       claimWindow: null,
       claim: null,
       claimRequests: null,
@@ -678,9 +696,10 @@ export async function createFirebaseBackend(role = 'host') {
       const autoRunning = win.wasAutoRunning === true && room.drawMode === 'auto';
       patch.autoRunning = autoRunning;
       if (autoRunning) {
-        const seconds = clampIntervalSec(room.timer?.intervalSec);
+        // The 10s claim window already served as the wait: draw the next ball
+        // as soon as the window closes, then use the normal interval again.
         patch['timer/lastDrawAt'] = nowMs;
-        patch['timer/nextDrawAt'] = nowMs + seconds * 1000;
+        patch['timer/nextDrawAt'] = nowMs;
       }
       if (allEligibleWon && !finished) {
         patch.status = 'roundOver';
@@ -902,7 +921,7 @@ export async function createFirebaseBackend(role = 'host') {
     return { ok: false, error: failure ?? 'failed' };
   }
 
-  async function startGame(roomCode, mode, pattern) {
+  async function startGame(roomCode, mode, pattern, multipleWinners) {
     let failure = null;
     const result = await runTransaction(
       roomRef(roomCode),
@@ -929,11 +948,11 @@ export async function createFirebaseBackend(role = 'host') {
           round: 1,
           mode: normalizedMode,
           pattern: normalizedMode === 'pattern' ? normalizedPattern : null,
+          multipleWinners: multipleWinners !== false,
           claim: null,
           claimWindow: null,
           claimRequests: null,
           roundWinners: {},
-          roundLateClaims: {},
           autoRunning: false,
           startedAt: null,
           pausedAt: null,
@@ -1204,12 +1223,12 @@ export async function createFirebaseBackend(role = 'host') {
           claimWindow: null,
           claimRequests: null,
           roundWinners: {},
-          roundLateClaims: {},
           autoRunning: false,
           startedAt: null,
           pausedAt: null,
           pausedTotalMs: 0,
           finishedAt: null,
+          multipleWinners: current.multipleWinners !== false,
           playerCount: Object.keys(players).length,
           players,
           waitlist: Object.keys(waitlist).length > 0 ? waitlist : null,
@@ -1486,7 +1505,7 @@ export async function createFirebaseBackend(role = 'host') {
         () => {},
       );
     },
-    serverTime: async () => serverNow(),
+    serverTime,
     onStatus,
     registerHostPresence,
     heartbeatHost,

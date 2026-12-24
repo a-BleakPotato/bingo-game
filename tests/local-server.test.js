@@ -161,7 +161,7 @@ test(`local joinRoom enforces lobby-only, the ${MAX_PLAYERS}-player cap, and uni
 test('local claimRound opens a 10s claim window and accepts multiple unique winners (non-classic)', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'CLAIM');
-  store.merge('rooms/CLAIM', { mode: 'normal', pattern: null });
+  store.merge('rooms/CLAIM', { mode: 'normal', pattern: null, multipleWinners: true });
 
   const alice = store.claimRound('CLAIM', 'alice', 1);
   const bob = store.claimRound('CLAIM', 'bob', 1);
@@ -206,15 +206,16 @@ test('local claimRound opens a 10s claim window and accepts multiple unique winn
   assert.equal(finalRoom.claim, null);
 });
 
-test('local claimRound rejects a late claim after the window closes (non-classic)', () => {
-  const store = createStore();
+test('local claimRound allows a missed valid claim after the window closes and opens a new window', () => {
+  let clock = 1_000;
+  const store = createStore({ now: () => clock });
   addClaimReadyRoom(store, 'LATE');
-  store.merge('rooms/LATE', { mode: 'normal', pattern: null });
+  store.merge('rooms/LATE', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true, multipleWinners: true });
 
   const alice = store.claimRound('LATE', 'alice', 1);
   assert.equal(alice.ok, true);
 
-  // Carol reuses Alice's card and marks (a winning line) but hasn't called yet.
+  // Carol reuses Alice's card and marks (a winning line) but misses the window.
   const aliceState = store.read('rooms/LATE/players/alice');
   store.merge('rooms/LATE', {
     'players/carol': {
@@ -225,14 +226,63 @@ test('local claimRound rejects a late claim after the window closes (non-classic
     },
   });
 
-  // Close the window: Carol's winning card is now marked late.
-  store.closeClaimWindow('LATE');
+  // Close the window with too few winners: play resumes.
+  clock = 11_000;
+  const closed = store.closeClaimWindow('LATE');
+  assert.equal(closed.ok, true);
+  assert.equal(closed.finalized, false);
+  assert.equal(store.read('rooms/LATE/status'), 'playing');
 
+  // Carol can still claim after missing the previous window; a new window opens.
+  clock = 12_000;
   const late = store.claimRound('LATE', 'carol', 1);
-  assert.equal(late.ok, false);
-  assert.equal(late.error, 'late');
+  assert.equal(late.ok, true);
+  assert.ok(late.claimWindow);
+
+  const room = store.read('rooms/LATE');
+  assert.equal(room.status, 'playing');
+  assert.equal(room.claimWindow.status, 'open');
+  assert.ok(room.roundWinners?.[1]?.alice);
+  assert.ok(room.roundWinners?.[1]?.carol);
+  assert.equal(room.claim, null);
 });
 
+
+test('non-classic multipleWinners off finalizes when the claim window closes (last call)', () => {
+  let clock = 1_000;
+  const store = createStore({ now: () => clock });
+  addClaimReadyRoom(store, 'LAST');
+  store.merge('rooms/LAST', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true, multipleWinners: false });
+
+  const alice = store.claimRound('LAST', 'alice', 1);
+  assert.equal(alice.ok, true);
+  assert.ok(alice.claimWindow);
+  assert.equal(store.read('rooms/LAST/status'), 'playing');
+
+  clock = 11_000;
+  const closed = store.closeClaimWindow('LAST');
+  assert.equal(closed.ok, true);
+  assert.equal(closed.finalized, true);
+  const room = store.read('rooms/LAST');
+  assert.equal(room.status, 'finished');
+  assert.equal(room.claimWindow, null);
+  assert.ok(room.roundWinners?.[1]?.alice);
+  assert.equal(room.autoRunning, false);
+});
+
+test('non-classic multipleWinners defaults to on when missing', () => {
+  let clock = 1_000;
+  const store = createStore({ now: () => clock });
+  addClaimReadyRoom(store, 'DEF1');
+  store.merge('rooms/DEF1', { mode: 'normal', pattern: null, drawMode: 'auto', autoRunning: true });
+  store.remove('rooms/DEF1/multipleWinners');
+
+  store.claimRound('DEF1', 'alice', 1);
+  clock = 11_000;
+  const closed = store.closeClaimWindow('DEF1');
+  assert.equal(closed.finalized, false);
+  assert.equal(store.read('rooms/DEF1/status'), 'playing');
+});
 test('classic claimRound keeps immediate single-winner behavior', () => {
   const store = createStore();
   addClaimReadyRoom(store, 'CLASS', 1); // classic
@@ -613,6 +663,47 @@ test('local rejectClaim is a legacy no-op; closeClaimWindow finalizes (non-class
   assert.equal(store.read('rooms/AUTO3/autoRunning'), false);
   assert.equal(store.read('rooms/AUTO3/claimWindow'), null);
   assert.equal(store.read('rooms/AUTO3/timer/nextDrawAt'), null);
+});
+
+test('closeClaimWindow resumes auto draw immediately when the window has too few winners', () => {
+  let clock = 10_000;
+  const store = createStore({ now: () => clock });
+  const card = generateCard(seededRng(88));
+  const lineNumbers = LINES[0].map((index) => card[index]).filter(Boolean);
+
+  store.createRoom('RESUME', liveRoom({
+    mode: 'normal',
+    drawMode: 'auto',
+    autoRunning: true,
+    drawn: [...lineNumbers],
+    timer: { intervalSec: 8, lastDrawAt: 4_000, nextDrawAt: 12_000, pausedRemainingMs: 0 },
+  }));
+  store.merge('rooms/RESUME', {
+    playerCount: 2,
+    'players/win': { name: 'Win', joinedAt: 2, card, marks: marksForLine(card) },
+    'players/lose': {
+      name: 'Lose',
+      joinedAt: 3,
+      card: generateCard(seededRng(89)),
+      marks: {},
+    },
+  });
+
+  clock = 11_000;
+  const claim = store.claimRound('RESUME', 'win', 1);
+  assert.equal(claim.ok, true);
+  assert.equal(store.read('rooms/RESUME/autoRunning'), false);
+
+  clock = 21_000;
+  const closed = store.closeClaimWindow('RESUME');
+  assert.equal(closed.ok, true);
+  assert.equal(closed.finalized, false);
+  assert.equal(store.read('rooms/RESUME/status'), 'playing');
+  assert.equal(store.read('rooms/RESUME/autoRunning'), true);
+  // The 10s window was the wait; the next ball is due immediately, not after
+  // another full interval.
+  assert.equal(store.read('rooms/RESUME/timer/lastDrawAt'), 21_000);
+  assert.equal(store.read('rooms/RESUME/timer/nextDrawAt'), 21_000);
 });
 
 test('a restart-shaped update resets a game but keeps players, mode, and pattern', () => {

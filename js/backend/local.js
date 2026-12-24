@@ -352,8 +352,8 @@ export function createLocalBackend() {
     startAutoDraw: (roomCode, number, intervalSec) =>
       request('startAutoDraw', { roomCode, number, intervalSec }),
     setDrawMode: (roomCode, drawMode) => request('setDrawMode', { roomCode, drawMode }),
-    startGame: (roomCode, mode, pattern) =>
-      request('startGame', { roomCode, mode, pattern }),
+    startGame: (roomCode, mode, pattern, multipleWinners) =>
+      request('startGame', { roomCode, mode, pattern, multipleWinners }),
     startNextRound: (roomCode, number, intervalSec) =>
       request('startNextRound', { roomCode, number, intervalSec }),
     restartGame: (roomCode) => request('restartGame', { roomCode }),

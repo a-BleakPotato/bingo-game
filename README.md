@@ -84,12 +84,12 @@ The local backend never needs internet. Once `npm install` has run, `npm run dev
 4. A player enters the room code if it was not pre-filled, then chooses a display name between 1 and 12 characters.
 5. The player gets a unique 5×5 card. The center is a free space.
 6. While everyone joins, the host picks a **Game mode** (Classic, Normal, Blackout, or Pattern) and, for Pattern, builds the winning pattern on the 5×5 editor.
-7. When everyone is in, the host presses **Start game**. The mode locks as soon as the game starts.
-8. The host picks **Manual** or **Auto** draw in the Controls card. Manual draws exactly one ball per **Draw ball** press; Auto shows **Start Auto Draw**, which calls the first ball and then repeats every **5–10 seconds** with a live countdown. The host can change the interval, switch modes, pause, and resume at any time.
+7. When everyone is in, the host presses **Start game**. The mode and rule settings lock as soon as the game starts.
+8. The host picks **Manual** or **Auto** draw in the Controls card. Manual draws exactly one ball per **Draw ball** press; Auto shows **Start Auto Draw**, which calls the first ball and then repeats every **5–10 seconds** with a live countdown on the host screen. Players do not see a draw countdown. The host can change the interval, switch modes, pause, and resume at any time.
 9. Players tap called numbers on their cards. Tapping a number that has not been called shakes the cell and does nothing.
-10. When a player completes the winning pattern, their **BINGO** button unlocks. The first valid claim opens a **10-second claim window**; auto-draw stops and drawing pauses. Other players with valid winning cards can also call BINGO during the window and are accepted as additional winners. Duplicate claims by the same player and late claims after the window closes are rejected.
+10. When a player completes the winning pattern, their **BINGO** button unlocks. The first valid claim opens a **10-second claim window**; auto-draw stops and drawing pauses. Other players with valid winning cards can also call BINGO during the window and are accepted as additional winners. If someone misses that window but their card is still a valid winner when play resumes, they can still call BINGO and a new 10-second window opens. Duplicate claims by the same player are rejected.
 11. The local server validates every claim against the authoritative called-number list and the player's saved card/marks before accepting it into the claim window. Firebase mode runs the equivalent check inside its transactions.
-12. When the claim window closes: if at least 3 winners (or all eligible players, whichever is fewer) have accepted, the round finalizes and shows all winners leaderboard-style; otherwise play resumes and accepted winners are kept. The host can also close the window early from the host overlay.
+12. When the claim window closes: if at least 3 winners (or all eligible players, whichever is fewer) have accepted, the round finalizes and shows all winners leaderboard-style; otherwise play resumes and accepted winners are kept. If Auto draw was running before the claim, the next ball is drawn immediately when the window closes — the 10-second window was the wait — and the normal interval resumes from that draw. In Manual mode play resumes without an automatic draw. The host can also close the window early from the host overlay.
 12. In Classic, the host starts the next round from the winner overlay. After the final round (or the single round in Normal/Blackout/Pattern), the host can **Start Another Game**, **Restart game**, or **Close Room**.
 
 ### Game modes
@@ -98,10 +98,10 @@ The local backend never needs internet. Once `npm install` has run, `npm run dev
 | --- | --- | --- |
 | **Classic** | 3 rounds | LINE, then DOUBLE, then BLACKOUT |
 | **Normal** | 1 round | Any one of the 12 lines — row, column, or diagonal |
-| **Blackout only** | 1 round | Every space on the card; the center is already free |
+| **Blackout** | 1 round | Every space on the card; the center is already free |
 | **Pattern** | 1 round | Every cell the host selected; the free center counts if it is part of the pattern |
 
-The mode picker stays visible on the host screen but is locked once the game starts. Normal, Blackout, and Pattern use the same shared `checkWin` rules as Classic and open the 10-second claim window after the first valid claim, just like Classic.
+The mode picker stays visible on the host screen but is locked once the game starts. Line, Blackout, and Pattern use the same shared `checkWin` rules and open a 10-second claim window after the first valid claim. The **Multiple winners** toggle (lobby only, default ON) controls whether those modes require 3 winners (or all eligible players) or end the round when the claim window closes ("last call"). Classic keeps its own single-winner round flow.
 
 #### Classic rounds
 
@@ -133,7 +133,7 @@ The host taps cells in the lobby editor to choose any set of cells, or starts fr
 The host chooses the draw style in the **Controls** card:
 
 - **Manual** — no timer runs. Each press of **Draw ball** calls exactly one ball.
-- **Auto** — press **Start Auto Draw** to call the first ball immediately and start the countdown. The next ball arrives every **5–10 seconds**; the host can change the interval live in one-second steps.
+- **Auto** — press **Start Auto Draw** to call the first ball immediately and start the countdown. The next ball arrives every **5–10 seconds**; the host can change the interval live in one-second steps. Only the host shows this draw countdown.
 
 Both backends clamp every interval write to `MIN_INTERVAL_SEC = 5`–`MAX_INTERVAL_SEC = 10`, with `DEFAULT_INTERVAL_SEC = 8`. The room's `timer.intervalSec` is authoritative: the next draw is anchored to `lastDrawAt + intervalSec`, so the host countdown and the actual draw agree. If that time is already past, the next draw happens within one second. Changing the interval while paused applies the new countdown when the host resumes.
 
@@ -157,7 +157,7 @@ Shortcuts use the same code path as the on-screen buttons, so they only fire whe
 
 ### Announcer
 
-The **Announcer** card on the host screen speaks each called ball out loud, for example **“B, 8”**, using the browser's built-in speech synthesis. Players can opt in from **Settings** to hear the same calls on their own phone; player sounds start muted because players usually sit near the host. The host's voice and speed are synced to the room so players use the same voice when their device has it (otherwise the closest local English voice). Nothing is replayed on reload. The host can turn it on or off, choose an installed browser voice (English voices are preferred), adjust the speed, and press **Test voice**. Settings are remembered in `localStorage`. If the browser has no speech synthesis, the controls are replaced by a short “not supported” note and the game runs normally.
+The **Announcer** card on the host screen speaks each called ball out loud, for example **“B, 8”**, using the browser's built-in speech synthesis. When a winning card is accepted it says only **“BINGO!”** — never a player name, since a round can have multiple winners. Players can opt in from **Settings** to hear the same calls on their own phone; player sounds start muted because players usually sit near the host. The host's voice and speed are synced to the room so players use the same voice when their device has it (otherwise the closest local English voice). Nothing is replayed on reload. The host can turn it on or off, choose an installed browser voice (English voices are preferred), adjust the speed, and press **Test voice**. Settings are remembered in `localStorage`. If the browser has no speech synthesis, the controls are replaced by a short “not supported” note and the game runs normally.
 
 ### Start Another Game and Restart game
 
@@ -174,7 +174,7 @@ After the final round, the host overlay shows **Start Another Game** and **Close
 
 The host screen uses split, no-scroll-first layouts on laptop/TV widths (below ~900px it stacks).
 
-- **Lobby (before start):** left side shows **Players N/50** and the joined players in join order (with a "Waitlist 👎" section below when present). Right side shows a large scan-friendly QR (white background, quiet zone, high-contrast), the 5-character room code, the copyable join link, the **Game mode** card (Classic / Normal / Blackout / Pattern + pattern editor), and a large full-width **Start game** button. The Start button is disabled until at least one player has joined and (for Pattern mode) a pattern with at least one non-free-center cell is selected.
+- **Lobby (before start):** left side shows **Players N/50** and the joined players in join order (with a "Waitlist 👎" section below when present). Right side shows a large scan-friendly QR (white background, quiet zone, high-contrast), the 5-character room code, the copyable join link, the **Game mode** card (Classic / Line / Blackout / Pattern + pattern editor + Multiple winners toggle), and a large full-width **Start game** button. The Start button is disabled until at least one player has joined and (for Pattern mode) a pattern with at least one non-free-center cell is selected.
 - **Game (after start):** left side is the game focus — round/mode heading, elapsed timer, active pattern preview when relevant, the big current ball, recent calls, and the full 75-number B/I/N/G/O board. Right side is the host rail: **Controls** (sticky at top: Draw ball / Start Auto Draw, Manual/Auto, interval, Pause/Resume, Restart game, Close room), round/claim status, the player lineup + waitlist, and a compact join card at the bottom (QR, room code, join link) for latecomers who need to wait for the next game.
 - The header shows the title, room code, player count, elapsed timer, fullscreen toggle, and a **Settings** button. A localhost warning still appears when the host is opened through `localhost` or `127.0.0.1`.
 
@@ -204,7 +204,7 @@ The timer starts with the first round, freezes while paused, continues across Cl
 
 ### Player controls
 
-- **Leave room** is inside the player **Settings** sheet (gear). Leaving asks for confirmation, removes the player/waitlist entry via `removePlayer(..., "left")`, clears local room data, and returns to the landing page.
+- **Leave room** is inside the player **Settings** sheet (gear). Leaving asks for confirmation, removes the player/waitlist entry via `removePlayer(..., "left")`, clears local room data, and returns to the landing page. A player removed by the host, removed for inactivity, or leaving voluntarily goes straight to the landing page with a short status message; there is no separate “removed” page.
 - **Randomize** appears below the card (right-aligned) during the lobby. It generates a fresh card (and resets marks) and is disabled once the game starts. A top-of-screen popup confirms the new card.
 - When the host pauses the game, players see a small paused indicator below their card but can still view their card.
 
@@ -254,7 +254,7 @@ Create and Join request fullscreen directly inside the click/submit gesture (wit
 │   │   ├── firebase-config.js Firebase config + USE_EMULATOR (loaded only in Firebase mode)
 │   │   └── claim-key.js       Stable key for a single claim
 │   ├── limits.js              Shared room/player/waitlist caps, interval bounds, stale check
-│   ├── game-logic.js          Pure rules, modes (Classic/Normal/Blackout/Pattern), checkWin
+│   ├── game-logic.js          Pure rules, modes (Classic/Line/Blackout/Pattern), checkWin
 │   ├── elapsed.js             Pure elapsed-time derivation and m:ss formatting
 │   ├── modal.js               Reusable accessible confirmation dialog
 │   ├── fullscreen.js          Gesture-safe fullscreen request, prompt, and toggle
@@ -384,9 +384,6 @@ rooms/
     roundWinners/
       {ROUND}/
         {PLAYER_ID}: { playerId, name, round, claimedAt }   // per-round accepted winners map
-    roundLateClaims/          // cards that won before the window closed but were never called
-      {ROUND}/
-        {PLAYER_ID}: { at: number }
     startedAt: number | null    // first actual ball draw; null until then
     pausedAt: number | null     // current pause start, if paused
     pausedTotalMs: number       // completed pause time before the current pause
@@ -395,7 +392,7 @@ rooms/
     hostLastSeenAt: number        // host heartbeat; stale after 2 × HOST_GRACE_MS
 ```
 
-`waitlist/{PLAYER_ID}` is capped at `MAX_WAITLIST = 50`. Names must be unique across seated players and the waitlist. `restartGame` (used by both **Restart game** and **Start Another Game**) increments `gameNumber`, resets `round`, `drawn`, `current`, `claim`, `claimWindow`, `claimRequests`, `roundWinners`, `roundLateClaims`, timers, and elapsed fields, re-cards every seated player, and promotes waitlisted players in `joinedAt` order — all in one atomic write.
+`waitlist/{PLAYER_ID}` is capped at `MAX_WAITLIST = 50`. Names must be unique across seated players and the waitlist. `restartGame` (used by both **Restart game** and **Start Another Game**) increments `gameNumber`, resets `round`, `drawn`, `current`, `claim`, `claimWindow`, `claimRequests`, `roundWinners`, timers, and elapsed fields, re-cards every seated player, and promotes waitlisted players in `joinedAt` order — all in one atomic write.
 
 The local server is the authority for joins and claims. It imports the same pure `js/game-logic.js` functions as the browser — including the single shared `checkWin({ mode, round, pattern, card, marks })` — and recomputes a claim from the saved card, marks, drawn list, mode, and pattern before accepting it. Firebase mode runs the equivalent check inside its transactions. The host browser still owns the draw pool and the auto-draw clock; the backend stores `drawMode`, `autoRunning`, and the next-draw timestamp so every client sees the same state.
 
@@ -529,14 +526,14 @@ Only relevant for `npm run dev:firebase`:
 6. **Up to 50 players.** Joins are atomic, so the 51st simultaneous join is rejected. The host can remove a player with the **Kick** button on their nameplate. Players can leave with the **Leave** button at the top of their screen; a tab closed without leaving may still remain until the host removes them.
 7. **Five active rooms.** Room creation is atomic, so simultaneous creates can never exceed five. Closing a room or letting it go stale frees the slot.
 8. **Cards and marks persist across Classic rounds.** Rounds 2 and 3 continue from the same card and the same called-ball list. Only the winning pattern changes.
-9. **Normal, Blackout, and Pattern modes are single-round games.** Their first valid claim opens the claim window; once it closes, the game is finished. There is no second round.
+9. **Line, Blackout, and Pattern modes are single-round games.** Their first valid claim opens the claim window. With **Multiple winners** ON (default) the round/game finalizes when 3 winners (or all eligible players) have claimed, or resumes if fewer than 3; with it OFF the round/game ends when the window closes. There is no second round.
 10. **A pattern needs at least one selected cell besides the free center.** The center counts as marked when it is included. Extra marks outside the pattern are allowed.
 11. **The game mode is chosen in the lobby and then locked.** Start Another Game keeps the same mode and pattern for the next game.
 12. **A standard 75-ball card uses five numbers from each 15-number column.** Each column leaves ten numbers unused on that card.
 13. **Room codes are five characters** from an unambiguous alphabet (no I, O, 0, or 1).
 14. **The draw interval is 5–10 seconds, default 8.** Both backends clamp every write, the host changes it in one-second steps, and `timer.intervalSec` anchors the next draw at `lastDrawAt + intervalSec`. Manual mode has no timer.
 15. **Host presence is enforced by both backends.** A dropped host, reload, tab close, or crash has 45 seconds to reconnect; only an explicit confirmed **Close Room** deletes immediately. Seated players also keep a fallback cleanup timer so an abandoned room is removed even if the server misses a notification; waitlisted players never keep a room alive.
-16. **A BINGO claim opens the claim window.** Once validated, drawing pauses and the window stays open for 10 seconds. Other valid claimants can join as winners. When the window closes, if enough winners accepted, the round finalizes and all winners are shown; otherwise play resumes and accepted winners are kept.
+16. **A BINGO claim opens the claim window.** Once validated, drawing pauses and the window stays open for 10 seconds. Other valid claimants can join as winners. When the window closes, if enough winners accepted, the round finalizes and all winners are shown; otherwise play resumes with accepted winners kept, and a pending Auto draw fires immediately rather than restarting a full interval. A player who misses the window can still claim later while the round is playing if their card is still a valid winner, which opens a new window.
 17. **Restart game and Start Another Game reset cards.** Existing players keep their seats but receive new cards and clean marks in one atomic update, the game number increments, elapsed timers reset, and waitlisted players fill any open seats. Players may join again while the room is back in the lobby.
 18. **Reconnects are automatic.** Clients retry the WebSocket every 1–2 seconds, restore host presence, and re-subscribe to active paths. Identity and room state survive refreshes through `localStorage` and the room tree.
 19. **The network is the transport.** The app cannot fix isolated guest networks, VPNs, or firewall rules; those are host-network concerns.

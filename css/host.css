@@ -231,15 +231,20 @@ body.host-page::before {
   overflow: visible;
 }
 .game-right .players-card.rail-card {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 .game-right .section-heading { flex: 0 0 auto; }
 .game-right .player-list {
-  flex: 1 1 auto;
-  min-height: 120px;
-  max-height: none;
+  flex: 0 1 auto;
+  height: clamp(160px, 22vh, 240px);
+  min-height: 96px;
+  max-height: clamp(160px, 22vh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-.game-right .waitlist-block { flex: 0 0 auto; max-height: 38%; overflow: hidden; display: flex; flex-direction: column; }
+.game-right .waitlist-block { flex: 0 0 auto; max-height: 38%; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 .game-right .waitlist-list { max-height: min(24vh, 220px); overflow-y: auto; overscroll-behavior: contain; }
 .players-card-actions {
   flex: 0 0 auto;
@@ -1049,6 +1054,7 @@ body.host-page::before {
   min-height: 120px;
   max-height: min(42vh, 420px);
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   padding-right: 2px;
   scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
@@ -1296,6 +1302,26 @@ body.host-page::before {
   gap: 0.35rem;
   margin-top: 0.7rem;
 }
+
+.mode-rule-toggle {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+}
+.mode-rule-toggle[hidden] { display: none !important; }
+.mode-rule-toggle.is-disabled { opacity: 0.6; cursor: not-allowed; }
+.mode-rule-copy { display: grid; gap: 4px; min-width: 0; }
+.mode-rule-label { font-weight: 700; color: #f6f1e8; font-size: 0.95rem; }
+.mode-rule-note { font-size: 0.78rem; line-height: 1.35; color: rgba(246, 241, 232, 0.72); }
+.mode-rule-input { width: 20px; height: 20px; margin-top: 2px; flex: 0 0 auto; accent-color: #f3c969; cursor: pointer; }
+.mode-rule-input:disabled { cursor: not-allowed; }
 
 .pattern-preset {
   padding: 0.3rem 0.55rem;
@@ -1751,15 +1777,6 @@ body.host-page::before {
   justify-content: flex-start;
 }
 
-.claim-window-note {
-  margin: 1rem auto 0;
-  color: rgba(23, 26, 58, 0.62);
-  font-family: var(--display);
-  font-size: 0.78rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
 .claim-winner-list {
   display: flex;
   flex-wrap: wrap;
@@ -1954,6 +1971,12 @@ body.host-page::before {
 
   .player-list {
     max-height: 190px;
+  }
+
+  .game-right .player-list {
+    height: clamp(150px, 24vh, 220px);
+    min-height: 96px;
+    max-height: clamp(150px, 24vh, 220px);
   }
 }
 
